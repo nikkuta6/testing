@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker as NodeWorker } from 'node:worker_threads';
-import { splitRegions, startMandelbrotRender } from '../dist/mandelbrot-pool.mjs';
+import { MandelbrotWorkers, splitRegions, startMandelbrotRender } from '../dist/mandelbrot-pool.mjs';
 import { PLANE, renderRows, zoomPlane } from '../dist/mandelbrot.mjs';
 
 test('ten regions cover every row exactly once, including uneven image heights', () => {
@@ -39,8 +39,43 @@ function send(worker, fromRow = worker.request.fromRow, toRow = worker.request.t
   const { width } = worker.request;
   const pixels = new Uint8ClampedArray((toRow - fromRow) * width * 4);
   for (let y = fromRow; y < toRow; y++) pixels.fill(y, (y - fromRow) * width * 4, (y - fromRow + 1) * width * 4);
-  worker.onmessage({ data: { fromRow, toRow, pixels: pixels.buffer } });
+  worker.onmessage({ data: { renderId: worker.request.renderId, fromRow, toRow, pixels: pixels.buffer } });
 }
+
+test('only idle workers carry over to the next viewport; late replies cannot paint it', () => {
+  const created = [], bands = [], complete = [];
+  const pool = new MandelbrotWorkers(() => {
+    const worker = { postMessage(request) { this.request = request; }, terminate() { this.terminated = true; } };
+    created.push(worker);
+    return worker;
+  });
+  const render = threads => startMandelbrotRender({
+    width: 4, height: 8, plane: PLANE, limit: 80, threads, workerPool: pool,
+    onBand: (_, from, to) => bands.push([from, to]), onComplete: () => complete.push(true),
+    onError: error => assert.fail(error)
+  });
+  const first = render(3);
+  const [idle, busy, otherIdle] = created;
+  const staleRender = idle.request.renderId;
+  send(idle);
+  send(otherIdle);
+  first.cancel();
+  assert.equal(busy.terminated, true);
+  const second = render(1);
+  assert.equal(created.length, 3);
+  assert.equal(otherIdle.terminated, true);
+  const late = { renderId: staleRender, fromRow: 0, toRow: 2, pixels: new ArrayBuffer(32) };
+  idle.onmessage({ data: late });
+  idle.onmessage({ data: { renderId: staleRender, error: 'cancelled' } });
+  assert.equal(bands.length, 2);
+  assert.equal(complete.length, 0);
+  send(idle);
+  second.cancel(); // An old handle cannot terminate a worker returned to the pool.
+  assert.equal(complete.length, 1);
+  assert.ok(!idle.terminated);
+  pool.clear();
+  assert.ok(created.every(worker => worker.terminated));
+});
 
 test('independent workers assemble out-of-order regions and progress counts actual rows', () => {
   const f = fixture();

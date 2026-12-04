@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { computeOrbit, escapeIterations, pixelToComplex, complexToPixel, PLANE,
-  zoomPlane, zoomLevel, iterationLimit, sampleEscape, escapeColor, renderRows, MAX_ZOOM
+  zoomPlane, zoomLevel, iterationLimit, sampleEscape, escapeColor, renderRows, MAX_ZOOM, MandelbrotView
 } from '../dist/mandelbrot.mjs';
 
 test('orbit starts at C, follows z² + C and includes the first escaping point', () => {
@@ -65,6 +65,25 @@ test('click mapping remains the same when the displayed canvas is scaled', () =>
       (240 * scale) * 480 / (480 * scale), 640, 480);
     assert.deepEqual(c, { re: -0.75, im: 0 });
   }
+});
+
+test('zoom and pan preview sample the matching pixels of the previous viewport', () => {
+  const calls = [];
+  const ctx = { fillRect() {}, drawImage(...args) { calls.push(args); } };
+  const preview = {};
+  const view = Object.assign(Object.create(MandelbrotView.prototype), {
+    canvas: { width: 640, height: 480, getContext: () => ctx },
+    previewCanvas: preview, previewPlane: PLANE,
+    plane: zoomPlane(PLANE, { re: -0.75, im: 0 }, 2)
+  });
+  view.drawPreview();
+  assert.deepEqual(calls.pop(), [preview, 160, 120, 320, 240, 0, 0, 640, 480]);
+  view.plane = { ...PLANE, left: PLANE.left + 1.75, right: PLANE.right + 1.75 };
+  view.drawPreview();
+  assert.deepEqual(calls.pop(), [preview, 320, 0, 320, 480, 0, 0, 320, 480]);
+  view.plane = { ...PLANE, left: 2, right: 5.5 };
+  view.drawPreview();
+  assert.equal(calls.length, 0);
 });
 
 test('invalid iteration counts and non-finite C are rejected', () => {

@@ -1,6 +1,6 @@
 import { loadMandelbrotRuntime, decodeBand } from './wasm-loader.mjs';
 
-import { startMandelbrotRender } from './mandelbrot-pool.mjs';
+import { MandelbrotWorkers, startMandelbrotRender } from './mandelbrot-pool.mjs';
 
 const { exports: wasm } = await loadMandelbrotRuntime();
 export const PLANE = Object.freeze({ left: -2.5, right: 1, bottom: -1.3125, top: 1.3125 });
@@ -77,6 +77,10 @@ export class MandelbrotView {
     this.active = false;
     this.selected = null;
     this.background = null;
+    this.previewCanvas = document.createElement('canvas');
+    this.previewPlane = null;
+    this.partialPlane = null;
+    this.workerPool = new MandelbrotWorkers();
     this.plane = { ...PLANE };
     this.renderVersion = 0;
     this.renderJob = null;
@@ -172,14 +176,16 @@ export class MandelbrotView {
     this.updateViewportInfo();
     this.fit();
     if (this.background) this.drawOrbit();
-    else this.renderBackground();
+    else this.queueRender(0);
   }
 
   hide() {
+    this.capturePartialFrame();
     this.active = false;
     this.renderVersion++;
     clearTimeout(this.renderTimer);
     this.renderJob?.cancel();
+    this.workerPool.clear();
     this.renderJob = null;
     this.drag = null;
     this.controls.hidden = true;
@@ -217,16 +223,50 @@ export class MandelbrotView {
     this.queueRender();
   }
 
+  // The preview contains only fractal pixels. Axes and the orbit belong to the exact view.
+  savePreview(plane, pixels) {
+    const target = this.previewCanvas;
+    if (target.width !== this.canvas.width) target.width = this.canvas.width;
+    if (target.height !== this.canvas.height) target.height = this.canvas.height;
+    const ctx = target.getContext('2d');
+    if (pixels) ctx.putImageData(pixels, 0, 0);
+    else ctx.drawImage(this.canvas, 0, 0);
+    this.previewPlane = plane;
+    this.partialPlane = null;
+  }
+
+  capturePartialFrame() {
+    if (this.partialPlane) this.savePreview(this.partialPlane);
+  }
+
+  drawPreview() {
+    const { width, height } = this.canvas;
+    const ctx = this.canvas.getContext('2d');
+    ctx.fillStyle = '#0a0c14';
+    ctx.fillRect(0, 0, width, height);
+    const old = this.previewPlane;
+    if (!old) return;
+    const next = this.plane;
+    const left = Math.max(old.left, next.left), right = Math.min(old.right, next.right);
+    const top = Math.min(old.top, next.top), bottom = Math.max(old.bottom, next.bottom);
+    if (right <= left || top <= bottom) return;
+    const source = complexToPixel(left, top, width, height, old);
+    const destination = complexToPixel(left, top, width, height, next);
+    const pixelWidth = plane => (right - left) / (plane.right - plane.left) * width;
+    const pixelHeight = plane => (top - bottom) / (plane.top - plane.bottom) * height;
+    ctx.drawImage(this.previewCanvas, source.x, source.y, pixelWidth(old), pixelHeight(old),
+      destination.x, destination.y, pixelWidth(next), pixelHeight(next));
+  }
+
   queueRender(delay = 100) {
+    this.capturePartialFrame();
     this.renderJob?.cancel();
     this.renderJob = null;
     this.renderVersion++;
     this.background = null;
     clearTimeout(this.renderTimer);
     this.updateViewportInfo();
-    const ctx = this.canvas.getContext('2d');
-    ctx.fillStyle = '#0a0c14';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    this.drawPreview();
     this.status.textContent = 'Пересчёт точек новой области…';
     this.renderTimer = setTimeout(() => { if (this.active) this.renderBackground(); }, delay);
   }
@@ -239,7 +279,7 @@ export class MandelbrotView {
     if (!this.threads.checkValidity()) { this.threads.reportValidity(); return; }
     this.status.textContent = `Пересчёт на нашем языке · потоков: ${threads} · 0%`;
     this.renderJob = startMandelbrotRender({
-      width, height, threads, plane: this.plane, limit: iterationLimit(this.plane),
+      width, height, threads, plane: this.plane, limit: iterationLimit(this.plane), workerPool: this.workerPool,
       onProgress: (progress, count) => {
         if (this.active && version === this.renderVersion) {
           this.status.textContent = `Пересчёт на нашем языке · потоков: ${count} · ${progress}%`;
@@ -247,13 +287,15 @@ export class MandelbrotView {
       },
       onBand: (pixels, fromRow, toRow) => {
         if (this.active && version === this.renderVersion) {
-          const band = pixels.slice(fromRow * width * 4, toRow * width * 4);
+          this.partialPlane = this.plane;
+          const band = pixels.subarray(fromRow * width * 4, toRow * width * 4);
           this.canvas.getContext('2d').putImageData(new ImageData(band, width, toRow - fromRow), 0, fromRow);
         }
       },
       onComplete: pixels => {
         if (!this.active || version !== this.renderVersion) return;
-        this.background = new ImageData(pixels, width, height);
+        this.savePreview(this.plane, new ImageData(pixels, width, height));
+        this.background = this.previewCanvas;
         this.renderJob = null;
         this.drawOrbit();
       },
@@ -269,7 +311,7 @@ export class MandelbrotView {
     const { canvas, background } = this;
     if (!this.active || !background) return;
     const ctx = canvas.getContext('2d');
-    ctx.putImageData(background, 0, 0);
+    ctx.drawImage(background, 0, 0);
     this.drawAxes(ctx);
     if (!this.selected) {
       this.status.textContent = `Наш язык · потоков: ${this.threads.value} · Щелчок — орбита C · Колесо — зум · Перетаскивание — сдвиг`;

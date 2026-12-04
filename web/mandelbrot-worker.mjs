@@ -1,7 +1,7 @@
 import { loadMandelbrotRuntime, decodeBand } from './wasm-loader.mjs';
 
 const ready = loadMandelbrotRuntime();
-self.onmessage = async ({ data: { width, height, plane, limit, fromRow, toRow } }) => {
+self.onmessage = async ({ data: { renderId, width, height, plane, limit, fromRow, toRow } }) => {
   try {
     const { exports: wasm } = await ready;
     // The region stays fixed for this worker. Small bands provide progress even at deep zoom.
@@ -10,9 +10,9 @@ self.onmessage = async ({ data: { width, height, plane, limit, fromRow, toRow } 
       const end = Math.min(row + bandRows, toRow);
       const band = wasm.renderBand(plane.left, plane.right, plane.bottom, plane.top, width, height, row, end, limit);
       const pixels = decodeBand(band);
-      self.postMessage({ fromRow: row, toRow: end, pixels: pixels.buffer }, [pixels.buffer]);
+      self.postMessage({ renderId, fromRow: row, toRow: end, pixels: pixels.buffer }, [pixels.buffer]);
     }
   } catch (error) {
-    self.postMessage({ error: error.message || String(error) });
+    self.postMessage({ renderId, error: error.message || String(error) });
   }
 };
