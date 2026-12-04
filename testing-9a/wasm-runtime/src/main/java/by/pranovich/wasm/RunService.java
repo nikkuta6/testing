@@ -25,6 +25,14 @@ public final class RunService {
     private RunService() { }
 
     public static String run(String source, boolean debug) {
+        return run(source, debug, false);
+    }
+
+    public static String runDebugCompact(String source) {
+        return run(source, true, true);
+    }
+
+    private static String run(String source, boolean debug, boolean compact) {
         if (source == null || source.getBytes(StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES) {
             throw new IllegalArgumentException("Исходный код должен быть не больше 1 МБ");
         }
@@ -37,12 +45,15 @@ public final class RunService {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         VirtualMachine vm = new VirtualMachine(new PrintStream(new LimitedStream(output), true, StandardCharsets.UTF_8));
         List<String> steps = new ArrayList<>();
+        DebugTrace trace = compact ? new DebugTrace() : null;
         int[] traceSize = { 0 };
         long started = System.currentTimeMillis();
         int[] instructions = { 0 };
+        int[] currentPc = { -1 };
         String runtimeError = null;
         try {
             vm.run(compiler.getProgram(), pc -> {
+                currentPc[0] = pc;
                 if ((instructions[0]++ & 1023) == 0 && System.currentTimeMillis() - started > 3000) {
                     throw new IllegalStateException("Превышено время выполнения (3 с)");
                 }
@@ -50,8 +61,10 @@ public final class RunService {
                     if (steps.size() >= MAX_DEBUG_STEPS) {
                         throw new IllegalStateException("Пошаговый режим: показаны первые " + MAX_DEBUG_STEPS + " шагов");
                     }
+                    String memory = compact ? trace.record(vm, steps.size())
+                            : ",\"variables\":" + memoryJson(vm);
                     String snapshot = "{\"pc\":" + pc + ",\"out\":" + output.size()
-                            + ",\"graphics\":" + vm.drawingCommandCount() + ",\"variables\":" + memoryJson(vm) + "}";
+                            + ",\"graphics\":" + vm.drawingCommandCount() + memory + "}";
                     traceSize[0] += snapshot.length();
                     if (traceSize[0] > MAX_TRACE_CHARS) {
                         throw new IllegalStateException("Слишком большой объём снимков отладчика (больше 8 МБ)");
@@ -62,11 +75,21 @@ public final class RunService {
         } catch (RuntimeException error) {
             runtimeError = error.getMessage() == null ? error.toString() : error.getMessage();
         }
+        int errorLine = 0;
+        if (runtimeError != null && currentPc[0] >= 0) {
+            int position = compiler.getProgram().sourcePosition(currentPc[0]);
+            if (position >= 0) {
+                errorLine = 1;
+                for (int i = 0; i < position; i++) if (source.charAt(i) == '\n') errorLine++;
+            }
+        }
         return "{\"bytecode\":" + quote(compiler.getProgram().disassemble())
                 + ",\"output\":" + quote(output.toString(StandardCharsets.UTF_8))
                 + ",\"runtimeError\":" + (runtimeError == null ? "null" : quote(runtimeError))
+                + (errorLine > 0 ? ",\"runtimeErrorLine\":" + errorLine : "")
                 + ",\"graphics\":" + graphicsJson(vm.drawingCommands())
                 + ",\"variables\":" + memoryJson(vm)
+                + (compact ? ",\"checkpointInterval\":" + DebugTrace.CHECKPOINT_INTERVAL : "")
                 + (debug ? ",\"lines\":" + linesJson(source, compiler.getProgram())
                         + ",\"steps\":[" + String.join(",", steps) + "]" : "") + "}";
     }
@@ -128,11 +151,12 @@ public final class RunService {
         return result.append('"').toString();
     }
 
-    private static final class Joiner {
+    static final class Joiner {
         private final StringBuilder content;
         private final String suffix;
         private boolean first = true;
         Joiner(String prefix, String suffix) { content = new StringBuilder(prefix); this.suffix = suffix; }
+        boolean isEmpty() { return first; }
         void add(String value) {
             if (!first) content.append(',');
             content.append(value);

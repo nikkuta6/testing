@@ -7,7 +7,8 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'init') {
       self.postMessage({ type: 'ready', engine: runtime.exports.version() });
     } else if (data.type === 'run') {
-      self.postMessage({ type: 'result', id: data.id, result: JSON.parse(runtime.exports.run(data.source, data.debug)) });
+      const json = data.debug ? runtime.exports.runDebugCompact(data.source) : runtime.exports.run(data.source, false);
+      self.postMessage({ type: 'result', id: data.id, result: JSON.parse(json) });
     }
   } catch (error) {
     self.postMessage({ type: 'error', id: data.id, message: error.message || String(error) });

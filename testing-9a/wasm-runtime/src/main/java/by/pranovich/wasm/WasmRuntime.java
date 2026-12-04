@@ -16,6 +16,11 @@ public final class WasmRuntime {
     }
 
     @JSExport
+    public static String runDebugCompact(String source) {
+        return RunService.runDebugCompact(source);
+    }
+
+    @JSExport
     public static void installMandelbrotProgram(String source) {
         Mandelbrot.install(source);
     }

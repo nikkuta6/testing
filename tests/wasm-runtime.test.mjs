@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { loadRuntime, loadMandelbrotProgram, decodeBand } from '../dist/wasm-loader.mjs';
+import { memoryAt } from '../dist/debug-trace.mjs';
 
 const runtime = await loadRuntime();
 const wasm = runtime.exports;
@@ -31,11 +32,56 @@ test('Wasm returns source locations and isolated debug snapshots', () => {
 });
 
 test('Wasm preserves partial output on failure and starts each run with clean memory', () => {
-  const failure = run('int x = 1; print(x); circle(10, 10, 2); int bad = 1 / 0;');
+  const failure = run('int x = 1; print(x);\ncircle(10, 10, 2);\nint bad = 1 / 0;');
   assert.equal(failure.output, '1\n');
   assert.match(failure.runtimeError, /Деление на ноль/);
+  assert.equal(failure.runtimeErrorLine, 3);
   assert.equal(failure.graphics.length, 1);
   assert.deepEqual(run('print(2);').variables, {});
+});
+
+test('compact trace restores each visible frame, including before a failing instruction', () => {
+  const source = [
+    'complex __proto__[] = [1i, 0];',
+    'fun int f(int n) {',
+    '  int local[] = [n, 0];',
+    '  if n > 0 { local[1] = f(n - 1); }',
+    '  print(n, local[1]); pixel(n, 0, 20, 40, 60);',
+    '  __proto__[1] = n + 1i; return n + local[1];',
+    '}',
+    'canvas(20, 20); int total = f(4);',
+    'print(__proto__[total]);'
+  ].join('\n');
+  const compact = JSON.parse(wasm.runDebugCompact(source));
+  const reference = run(source, true);
+  assert.equal(compact.runtimeErrorLine, 9);
+  assert.match(compact.runtimeError, /вне границ/);
+  assert.equal(compact.steps.length, reference.steps.length);
+  assert.ok(compact.steps.length > compact.checkpointInterval);
+  assert.equal(compact.output, reference.output);
+  assert.deepEqual(compact.graphics, reference.graphics);
+  assert.deepEqual(compact.variables, reference.variables);
+  for (const direction of [1, -1]) {
+    for (let ordinal = 0; ordinal < compact.steps.length; ordinal++) {
+      const i = direction === 1 ? ordinal : compact.steps.length - ordinal - 1;
+      const { pc, out, graphics, ...memory } = reference.steps[i];
+      assert.deepEqual(memoryAt(compact, i), memory);
+      assert.equal(compact.steps[i].pc, pc);
+      assert.equal(compact.steps[i].out, out);
+      assert.equal(compact.steps[i].graphics, graphics);
+    }
+  }
+});
+
+test('debugging a large array records changed cells within the history budget', () => {
+  const source = 'int a[1000]; int i = 0; while i < 100 { a[i - i] = i; i = i + 1; } print(i);';
+  const json = wasm.runDebugCompact(source);
+  const result = JSON.parse(json);
+  assert.equal(result.runtimeError, null);
+  assert.equal(result.output, '100\n');
+  assert.equal(result.steps.length, 1412);
+  assert.ok(Buffer.byteLength(json) < 500000);
+  assert.deepEqual(memoryAt(result, result.steps.length - 1).variables, result.variables);
 });
 
 test('the Mandelbrot source runs as an ordinary language program with pixel output', async () => {

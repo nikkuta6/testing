@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Учебная IDE — WebAssembly</title>
   
   <style>
@@ -276,6 +277,14 @@ h3:first-of-type {
 .console-line.sys-error { color: #ff6b6b; }
 .console-line.sys-warn { color: #f1c40f; }
 	
+#left-pane > .window-header { height: auto; min-height: 34px; flex-shrink: 0; flex-wrap: wrap; gap: 4px; }
+.editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+#header-run-btn { background: #267346; color: white; }
+#example-select { color-scheme: dark; }
+#code-editor { min-height: 0; flex: 1; }
+#win-output .console-log { padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector-hidden > #right-column-wrapper, .inspector-hidden > .gutter { display: none; }
+.inspector-hidden > #left-pane { width: 100% !important; }
   </style>
   
 <!-- Подключаем сверхлегкий менеджер сплитов Split.js (Глобальный класс, без модулей) -->
@@ -299,13 +308,20 @@ h3:first-of-type {
       <!-- ЛЕВАЯ ЧАСТЬ: Редактор кода -->
       <div class="window-box" id="left-pane">
         <div class="window-header" style="cursor: default;">
-          <span>Редактор Ace Editor</span>
-          <span>
+          <span>Редактор</span>
+          <span class="editor-actions">
+            <select id="example-select" aria-label="Открыть пример">
+              <option value="">Примеры…</option>
+              <option value="math">Ряд Тейлора, функции и комплексные числа</option>
+              <option value="graphics">Рисование</option>
+            </select>
+            <button class="header-btn" id="restore-program-btn" hidden>Вернуться к моей программе</button>
+            <span id="draft-status" role="status"></span>
             <span id="debug-status"></span>
             <span id="engine-status" role="status" title="Компилятор и виртуальная машина работают в WebAssembly">Загрузка WebAssembly…</span>
             <button class="header-btn" id="runtime-stop-btn" title="Прервать выполнение программы" hidden>■</button>
-            <button class="header-btn" id="header-run-btn" title="Запустить (Ctrl+Enter)">▶</button>
-            <button class="header-btn" id="debug-start-btn" title="Пошаговый режим (F5)">🐞</button>
+            <button class="header-btn" id="header-run-btn" title="Запустить (Ctrl+Enter)">▶ Запустить</button>
+            <button class="header-btn" id="debug-start-btn" title="Пошаговый режим (F5)">Отладка</button>
             <span id="debug-controls" hidden>
               <button class="header-btn" id="debug-back-btn" title="Шаг назад (Shift+F10)">↶</button>
               <button class="header-btn" id="debug-line-btn" title="Шаг по строке (F10)">⤼</button>
@@ -314,7 +330,7 @@ h3:first-of-type {
             </span>
             <button class="header-btn" id="font-dec-btn" title="Уменьшить шрифт кода">A−</button>
             <button class="header-btn" id="font-inc-btn" title="Увеличить шрифт кода">A+</button>
-            <button class="header-btn" id="header-fullscreen-btn" title="Развернуть код на весь экран">⛶</button>
+            <button class="header-btn" id="header-fullscreen-btn" aria-controls="right-column-wrapper" title="Показать или скрыть байт-код, локальные переменные и стек">Инспектор</button>
           </span>
         </div>
         <div id="code-editor" style="width: 100%; height: 100%;"></div>
@@ -365,10 +381,7 @@ h3:first-of-type {
       <!-- Окно Вывода -->
       <div class="window-box panel-sub-window" id="win-output">
         <h3>Вывод</h3>
-        <div class="window-body console-log">
-          <p style="margin: 0 0 5px 0;">[Система]: Эмуляция успешно запущена.</p>
-          <p style="margin: 0;">Логи выполнения байт-кода и результаты эмуляции...</p>
-        </div>
+        <div class="window-body console-log"></div>
       </div>
 
       <div class="window-box panel-sub-window" id="win-graphics">
@@ -402,13 +415,19 @@ h3:first-of-type {
 </div>
 
 
-  <script>
+  <script type="module">
+import { EditorDraft, readStored, writeStored } from './editor-draft.mjs';
+import { BytecodeView, GraphicsView, OutputView } from './replay-view.mjs';
+import { memoryAt } from './debug-trace.mjs';
+import { WasmRunner } from './wasm-client.mjs';
+
 const STORAGE_KEY = 'ide_layout_settings';
 
 // 1. Загрузка настроек из памяти
-const savedSettings = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
+const savedLayout = readStored(STORAGE_KEY);
+const savedSettings = savedLayout || {};
 
-let isFullscreen = savedSettings.isFullscreen || false;
+let isFullscreen = savedSettings.isFullscreen ?? !savedLayout;
 let editorFontSize = savedSettings.editorFontSize || 14;
 
 let rightOrientation = savedSettings.rightOrientation || 'vertical';
@@ -423,9 +442,9 @@ let windowSizesStorage = savedSettings.windowSizesStorage || {
 
 // Новая панель получает долю ширины и при восстановлении старого расположения.
 let bottomWindowSizesStorage = savedSettings.bottomWindowSizesStorage || {
-  'win-global-vars': 25,
-  'win-output': 30,
-  'win-graphics': 45
+  'win-global-vars': 20,
+  'win-output': 50,
+  'win-graphics': 30
 };
 
 function saveLayoutToStorage() {
@@ -446,7 +465,7 @@ function saveLayoutToStorage() {
     isFullscreen: isFullscreen,
     editorFontSize: editorFontSize
   };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(settingsToSave));
+  writeStored(STORAGE_KEY, settingsToSave);
 }
 
 
@@ -456,9 +475,8 @@ let mainSplit = Split(['#left-pane', '#right-column-wrapper'], {
   minSize: 10, 
   gutterSize: 4,
   onDrag: function() {
-    if (isFullscreen) return;
-
-    if (!isFullscreen) cachedMainSizes = mainSplit.getSizes();
+    if (isFullscreen && !debug) return;
+    cachedMainSizes = mainSplit.getSizes();
     if (window.editorInstance) window.editorInstance.resize();
     saveLayoutToStorage(); 
   }
@@ -543,7 +561,7 @@ savedOrder.forEach(id => {
 
 // Восстановление нижней панели
 const bottomContainer = document.getElementById('bottom-sortable-container');
-const savedBottomOrder = savedSettings.bottomWindowsOrder || ['win-global-vars', 'win-output']; 
+const savedBottomOrder = savedSettings.bottomWindowsOrder || ['win-output', 'win-global-vars', 'win-graphics'];
 savedBottomOrder.forEach(id => {
   const el = document.getElementById(id);
   if (el && bottomContainer) bottomContainer.appendChild(el); 
@@ -573,28 +591,19 @@ Sortable.create(rightContainer, {
   }
 });
 
-// Развертывание редактора
-document.getElementById('header-fullscreen-btn').addEventListener('click', function(e) {
-  e.stopPropagation(); 
+// The debugger can open the inspector temporarily without changing the user's saved layout.
+const inspectorButton = document.getElementById('header-fullscreen-btn');
+function refreshInspector() {
+  const visible = Boolean(debug) || !isFullscreen;
+  document.querySelector('.main-container').classList.toggle('inspector-hidden', !visible);
+  inspectorButton.setAttribute('aria-expanded', String(visible));
+  inspectorButton.disabled = Boolean(debug);
+  window.editorInstance?.resize();
+}
+inspectorButton.addEventListener('click', () => {
   isFullscreen = !isFullscreen;
-  const leftPane = document.getElementById('left-pane');
-  const rightCol = document.getElementById('right-column-wrapper');
-  
-  if (isFullscreen) {
-    this.textContent = "🗗";
-    this.classList.add('active');
-    rightCol.style.display = 'none';
-    mainSplit.collapse(1);
-	leftPane.style.width = '100%';
-  } else {
-    this.textContent = "⛶";
-    this.classList.remove('active');
-    rightCol.style.display = 'flex';
-    mainSplit.setSizes(cachedMainSizes);
-  }
-  
-  saveLayoutToStorage();  
-  setTimeout(() => { if (window.editorInstance) window.editorInstance.resize(); }, 50);
+  refreshInspector();
+  saveLayoutToStorage();
 });
 
 // Подсветка синтаксиса нашего языка (ключевые слова — как в RecursiveDescentParser.isKeyword)
@@ -635,7 +644,8 @@ if (typeof ace !== 'undefined') {
   editor.setTheme("ace/theme/monokai"); // Monokai отлично подходит под темную тему
   editor.session.setMode(new LangMode());
   editor.setFontSize(editorFontSize);
-  editor.setValue(`float x = _pi() / 2, sum = 0;
+  const draft = new EditorDraft('int x = 2;\nprint(x + 3);\n');
+  const examples = { math: `float x = _pi() / 2, sum = 0;
 int i = 0;
 while (i < 10) {
     sum = sum + (-1) ^ i * x ^ (2 * i + 1) / (2 * i + 1.0)!;
@@ -647,7 +657,54 @@ print(sum);
 fun int fact(int n) { if n <= 1 { return 1; } return n * fact(n - 1); }
 complex z = 3 + 4i;
 print(fact(5), z * conj(z), abs(z));
-`, -1);
+`, graphics: `canvas(400, 240);
+color(40, 110, 220);
+rect(20, 20, 360, 200);
+circle(200, 120, 70);
+color(220, 60, 60);
+line(20, 120, 380, 120);
+float x = 20;
+while x < 380 {
+    line(x, 120 - 50 * sin(x / 30), x + 2, 120 - 50 * sin((x + 2) / 30));
+    x = x + 2;
+}
+` };
+  const restoreButton = document.getElementById('restore-program-btn');
+  let saveTimer, dirty = false;
+  function flushDraft() {
+    clearTimeout(saveTimer);
+    if (!dirty) return;
+    const saved = draft.save();
+    dirty = !saved;
+    document.getElementById('draft-status').textContent = saved ? '' : 'Черновик только в этой вкладке';
+  }
+  function displayDraft() {
+    editor.setValue(draft.text, -1);
+    restoreButton.hidden = draft.program === null;
+  }
+  function openExample(name) {
+    draft.openExample(examples[name]);
+    displayDraft();
+    dirty = true;
+    flushDraft();
+    editor.focus();
+  }
+  displayDraft();
+  const select = document.getElementById('example-select');
+  select.addEventListener('change', () => {
+    if (select.value) openExample(select.value);
+    select.value = '';
+  });
+  document.getElementById('graphics-example-btn').addEventListener('click', () => openExample('graphics'));
+  restoreButton.addEventListener('click', () => {
+    draft.restoreProgram();
+    displayDraft();
+    dirty = true;
+    flushDraft();
+    editor.focus();
+  });
+  window.addEventListener('pagehide', flushDraft);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushDraft(); });
   editor.commands.addCommand({
     name: 'run',
     bindKey: { win: 'Ctrl-Enter', mac: 'Cmd-Enter' },
@@ -660,7 +717,16 @@ print(fact(5), z * conj(z), abs(z));
    ['debugInstr', 'F11', () => debugGo(debug && debug.index + 1)]
   ].forEach(([name, key, exec]) => editor.commands.addCommand({ name, bindKey: { win: key, mac: key }, exec }));
   // Правка кода делает шаги и маркеры ошибок устаревшими
-  editor.session.on('change', () => { if (debug) debugStop(); else clearLineMarkers(); });
+  editor.session.on('change', () => {
+    draft.text = editor.getValue();
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushDraft, 350);
+    sourceRevision++;
+    editor.session.clearAnnotations();
+    if (debug) debugStop();
+    else clearLineMarkers();
+  });
   window.editorInstance = editor;
 }
 
@@ -680,28 +746,6 @@ let verticalSplit = Split(['#workspace-top', '#workspace-bottom'], {
         saveLayoutToStorage();
     }
 });
-
-// Расширяем функцию сохранения высоты
-const originalSaveLayout = saveLayoutToStorage;
-saveLayoutToStorage = function() {
-  //if (isFullscreen) return;
-  originalSaveLayout();
-  
-  const currentSettings = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
-  currentSettings.cachedVerticalSizes = cachedVerticalSizes;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));
-};
-
-// SortableJS для нижней панели
-// const bottomGrid = document.getElementById('bottom-sortable-container');
-// Sortable.create(bottomGrid, {
-    // animation: 150,
-    // handle: 'h3', 
-    // ghostClass: 'sortable-ghost',
-    // onEnd: function() {
-        // saveLayoutToStorage();
-    // }
-// });
 
 // Инициализация внутреннего горизонтального сплита для нижней панели
 let bottomSplit = null;
@@ -765,23 +809,6 @@ Sortable.create(bottomContainer, {
 });
 //------------------------------------------------------------------------
 
-// Автоматическое восстановление режима "На весь экран" при загрузке
-if (savedSettings.isFullscreen) {
-  const btn = document.getElementById('header-fullscreen-btn');
-  const leftPane = document.getElementById('left-pane');
-  const rightCol = document.getElementById('right-column-wrapper');
-  
-  isFullscreen = true;
-  btn.textContent = "🗗";
-  btn.classList.add('active');
-  
-  rightCol.style.display = 'none';
-  mainSplit.collapse(1);
-  leftPane.style.width = '100%';
-  
-  setTimeout(() => { if (window.editorInstance) window.editorInstance.resize(); }, 100);
-}
-
 //----------------------------------------------------------------------------------------
 /**
  * Функция вывода сообщений в окно "Вывод" с поддержкой кастомных стилей
@@ -822,6 +849,7 @@ window.idePrint = function(text, styles = {}) {
 
   // Автоматический скролл вниз к последней записи
   outputBody.scrollTop = outputBody.scrollHeight;
+  return line;
 };
 
 document.querySelector('#win-output .window-body.console-log').replaceChildren();
@@ -844,14 +872,23 @@ function markLine(line, kind) {
 }
 
 // Compilation and execution are local to a WebAssembly worker; no source is sent to a server.
-let runRequest = 0;
+const bytecodeView = new BytecodeView(document.getElementById('bytecode-view'));
+const outputView = new OutputView(document.querySelector('#win-output .console-log'));
+const graphicsView = new GraphicsView(document.getElementById('graphics-canvas'), document.getElementById('graphics-size'));
+graphicsView.load();
+let sourceRevision = 0, runRequest = 0;
 async function requestRun(debugMode) {
   const request = ++runRequest;
+  const revision = sourceRevision;
+  if (debug) debugStop();
   const editor = window.editorInstance;
   document.querySelector('#win-output .window-body.console-log').replaceChildren();
   editor.session.clearAnnotations();
   clearLineMarkers();
-  showGraphics([]);
+  if (window.mandelbrotView?.active) window.mandelbrotView.hide();
+  graphicsView.load();
+  bytecodeView.load('');
+  showMemory({}, []);
   window.idePrint('[Система]: Запуск...', { isSystem: true });
 
   let result;
@@ -860,6 +897,11 @@ async function requestRun(debugMode) {
     document.getElementById('runtime-stop-btn').hidden = false;
     result = await window.wasmRunner.run(editor.getValue(), debugMode);
     if (request !== runRequest) return null;
+    if (revision !== sourceRevision) {
+      outputView.load('');
+      window.idePrint('Код изменён. Запустите новую версию.', { isSystem: true });
+      return null;
+    }
   } catch (e) {
     if (request !== runRequest) return null;
     window.idePrint('[Система]: ' + e.message, { color: '#ff6b6b', bold: true });
@@ -877,6 +919,9 @@ async function requestRun(debugMode) {
     markLine(err.line, 'error');
     return null;
   }
+  bytecodeView.load(result.bytecode);
+  outputView.load(result.output);
+  graphicsView.commands = result.graphics;
   return result;
 }
 
@@ -887,116 +932,33 @@ function showMemory(variables, stack, locals = {}) {
   document.getElementById('locals-view').textContent = lines(locals) || '(нет)';
 }
 
-function showOutput(text) {
-  document.querySelector('#win-output .window-body.console-log').replaceChildren();
-  text.split('\n').forEach((line, i, lines) => {
-    if (i < lines.length - 1 || line) window.idePrint(line);
-  });
-}
-
-// Rebuild the canvas from a prefix of commands so stepping backwards restores the drawing too.
-let displayedGraphics = { commands: [], count: 0 };
-function showGraphics(commands = [], count = commands.length) {
-  displayedGraphics = { commands, count };
-  window.mandelbrotView?.hide();
-  const canvas = document.getElementById('graphics-canvas');
-  canvas.width = 640;
-  canvas.height = 480;
-  const ctx = canvas.getContext('2d');
-  function clearCanvas() {
-    ctx.save();
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.restore();
-  }
-  clearCanvas();
-  for (const command of commands.slice(0, count)) {
-    const a = command.arguments;
-    switch (command.name) {
-      case 'canvas':
-        canvas.width = a[0];
-        canvas.height = a[1];
-        clearCanvas();
-        break;
-      case 'color': ctx.strokeStyle = `rgb(${a[0]}, ${a[1]}, ${a[2]})`; break;
-      case 'clear': clearCanvas(); break;
-      case 'line':
-        ctx.beginPath();
-        ctx.moveTo(a[0], a[1]);
-        ctx.lineTo(a[2], a[3]);
-        ctx.stroke();
-        break;
-      case 'circle':
-        ctx.beginPath();
-        ctx.arc(a[0], a[1], a[2], 0, Math.PI * 2);
-        ctx.stroke();
-        break;
-      case 'pixel':
-        ctx.fillStyle = `rgb(${a[2]}, ${a[3]}, ${a[4]})`;
-        ctx.fillRect(a[0], a[1], 1, 1);
-        break;
-      case 'rect': ctx.strokeRect(a[0], a[1], a[2], a[3]); break;
-    }
-  }
-  document.getElementById('graphics-size').textContent = `${canvas.width} × ${canvas.height}`;
-}
-window.restoreProgramGraphics = () => showGraphics(displayedGraphics.commands, displayedGraphics.count);
-
+window.restoreProgramGraphics = () => graphicsView.show(graphicsView.count, true);
 document.getElementById('graphics-clear-btn').addEventListener('click', e => {
   e.stopPropagation();
-  if (window.mandelbrotView?.active) {
-    window.mandelbrotView.resetOrbit();
-    return;
-  }
-  const canvas = document.getElementById('graphics-canvas');
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.restore();
+  if (window.mandelbrotView?.active) window.mandelbrotView.resetOrbit();
+  else graphicsView.clear();
 });
-document.getElementById('graphics-example-btn').addEventListener('click', e => {
-  e.stopPropagation();
-  window.editorInstance.setValue(`canvas(400, 240);
-color(40, 110, 220);
-rect(20, 20, 360, 200);
-circle(200, 120, 70);
-color(220, 60, 60);
-line(20, 120, 380, 120);
-float x = 20;
-while x < 380 {
-    line(x, 120 - 50 * sin(x / 30), x + 2, 120 - 50 * sin((x + 2) / 30));
-    x = x + 2;
-}
-`, -1);
-  window.editorInstance.focus();
-});
-showGraphics([]);
 
-// Байт-код построчно; инструкция pc подсвечена классом cls
-function showBytecode(text, pc = -1, cls = 'bc-current') {
-  const view = document.getElementById('bytecode-view');
-  view.replaceChildren(...text.split(/\r?\n/).filter(Boolean).map((line, i) => {
-    const div = document.createElement('div');
-    div.textContent = line;
-    if (i === pc) div.className = cls;
-    return div;
-  }));
-  const current = view.querySelector('.' + cls);
-  if (current) current.scrollIntoView({ block: 'nearest' });
+function showRuntimeError(result) {
+  const line = result.runtimeErrorLine;
+  if (line > 0) {
+    markLine(line, 'error');
+    window.editorInstance.session.setAnnotations([
+      { row: line - 1, column: 0, text: result.runtimeError, type: 'error' }
+    ]);
+  }
+  const location = line > 0 ? ', строка ' + line : '';
+  return window.idePrint('Ошибка выполнения' + location + ': ' + result.runtimeError,
+    { color: '#ff6b6b', bold: true });
 }
 
 window.runProgram = async function() {
-  if (debug) debugStop();
   const result = await requestRun(false);
   if (!result) return;
-  showBytecode(result.bytecode);
   showMemory(result.variables, result.stack, result.locals);
-  showOutput(result.output);
-  showGraphics(result.graphics);
-  if (result.runtimeError) {
-    window.idePrint('Ошибка выполнения: ' + result.runtimeError, { color: '#ff6b6b', bold: true });
-  }
+  outputView.show();
+  graphicsView.show();
+  if (result.runtimeError) showRuntimeError(result);
 };
 
 // The Wasm runtime captures VM state before each instruction; the UI can replay it in either direction.
@@ -1004,6 +966,7 @@ window.runProgram = async function() {
 let debug = null;
 
 function setDebugUi(on) {
+  refreshInspector();
   document.getElementById('debug-controls').hidden = !on;
   document.getElementById('debug-start-btn').classList.toggle('active', on);
   if (!on) document.getElementById('debug-status').textContent = '';
@@ -1012,7 +975,7 @@ function setDebugUi(on) {
 async function debugStart() {
   const result = await requestRun(true);
   if (!result) return;
-  debug = { result, index: 0 };
+  debug = { result, index: -1 };
   setDebugUi(true);
   debugGo(0);
 }
@@ -1021,24 +984,32 @@ function debugStop() {
   debug = null;
   setDebugUi(false);
   clearLineMarkers();
-  document.querySelectorAll('#bytecode-view .bc-current').forEach(el => el.classList.remove('bc-current'));
+  bytecodeView.highlight(-1);
 }
 
 function debugGo(index) {
   if (!debug) return;
   const { result } = debug;
   const steps = result.steps;
-  debug.index = Math.max(0, Math.min(index, steps.length));
+  const next = Math.max(0, Math.min(index, steps.length));
+  if (debug.index === next) return;
+  debug.index = next;
+  if (debug.errorMessage) {
+    debug.errorMessage.remove();
+    debug.errorMessage = null;
+    window.editorInstance.session.clearAnnotations();
+  }
   clearLineMarkers();
 
   if (debug.index < steps.length) {
     const step = steps[debug.index];
     const line = result.lines[step.pc];
     if (line) markLine(line, 'step');
-    showBytecode(result.bytecode, step.pc);
-    showMemory(step.variables, step.stack, step.locals);
-    showOutput(result.output.slice(0, step.out));
-    showGraphics(result.graphics, step.graphics);
+    bytecodeView.highlight(step.pc);
+    const { variables, stack, locals } = memoryAt(result, debug.index);
+    showMemory(variables, stack, locals);
+    outputView.show(step.out);
+    graphicsView.show(step.graphics);
     document.getElementById('debug-status').textContent =
       `шаг ${debug.index + 1}/${steps.length}` + (line ? `, строка ${line}` : '');
     return;
@@ -1047,14 +1018,11 @@ function debugGo(index) {
   // Конец: итоговая память; при ошибке выполнения красным — строка и инструкция, на которой она случилась
   const last = steps[steps.length - 1];
   const failed = result.runtimeError && last;
-  if (failed && result.lines[last.pc]) markLine(result.lines[last.pc], 'error');
-  showBytecode(result.bytecode, failed ? last.pc : -1, 'bc-error');
+  bytecodeView.highlight(failed ? last.pc : -1, 'bc-error');
   showMemory(result.variables, result.stack, result.locals);
-  showOutput(result.output);
-  showGraphics(result.graphics);
-  if (result.runtimeError) {
-    window.idePrint('Ошибка выполнения: ' + result.runtimeError, { color: '#ff6b6b', bold: true });
-  }
+  outputView.show();
+  graphicsView.show();
+  if (result.runtimeError) debug.errorMessage = showRuntimeError(result);
   document.getElementById('debug-status').textContent = 'завершено';
 }
 
@@ -1129,9 +1097,7 @@ window.executeVmPrint = function(text, colorToken = null, sizeParam = null) {
 };
 
 
-  </script>
-  <script type="module">
-    import { WasmRunner } from './wasm-client.mjs';
+    refreshInspector();
     const engineStatus = document.getElementById('engine-status');
     window.wasmRunner = new WasmRunner(state => {
       engineStatus.textContent = state === 'ready' ? 'WebAssembly' : state === 'loading' ? 'Загрузка WebAssembly…' : 'WebAssembly: остановлено';
