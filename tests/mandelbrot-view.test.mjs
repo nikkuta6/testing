@@ -17,6 +17,24 @@ function view() {
   });
 }
 
+test('a stale GPU frame can neither publish pixels nor start a CPU fallback', async () => {
+  for (const outcome of ['resolve', 'reject']) {
+    const v = view();
+    const pending = Promise.withResolvers();
+    let signal;
+    v.renderVersion = 1;
+    v.gpu = { render: request => { signal = request.signal; return pending.promise; } };
+    v.setBackend = v.resetMetrics = () => {};
+    v.finishFrame = v.renderOnCpu = () => assert.fail('superseded frames must not affect the new calculation');
+    const done = v.renderOnGpu({ version: 1 });
+    v.renderJob.cancel();
+    v.renderVersion++;
+    pending[outcome](new Error('GPU reply from a cancelled frame'));
+    await done;
+    assert.equal(signal.aborted, true);
+  }
+});
+
 test('the orbit overview keeps the initial bounds when the main canvas is zoomed and panned', () => {
   const v = view();
   v.drawOrbit();

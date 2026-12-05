@@ -6,6 +6,7 @@
 адаптер графики собраны в WebAssembly GC с помощью TeaVM 0.16.0 и выполняются в браузере.
 Сам алгоритм Мандельброта написан на нашем языке в
 [`mandelbrot.lang`](web/programs/mandelbrot.lang) и выполняется этой VM в отдельных потоках.
+Интерактивный просмотр также может рассчитывать основной растр на видеокарте через WebGPU.
 Java-сервера и HTTP API выполнения больше нет. Исходники языка — в
 [`Software testing`](testing-9a/Software%20testing), Wasm-экспорты — в
 [`wasm-runtime`](testing-9a/wasm-runtime), интерфейс — в [`web`](web/README.md).

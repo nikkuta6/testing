@@ -1,8 +1,11 @@
 import { loadMandelbrotRuntime, decodeBand } from './wasm-loader.mjs';
-
+import { readStored, writeStored } from './editor-draft.mjs';
+import { MandelbrotGpu } from './mandelbrot-gpu.mjs';
 import { MandelbrotWorkers, startMandelbrotRender } from './mandelbrot-pool.mjs';
+import { gpuCoordinatesAreDistinct } from './mandelbrot-precision.mjs';
 
 const { exports: wasm } = await loadMandelbrotRuntime();
+const BACKEND_KEY = 'ide_mandelbrot_backend';
 export const PLANE = Object.freeze({ left: -2.5, right: 1, bottom: -1.3125, top: 1.3125 });
 export const MAX_ZOOM = 1e12;
 
@@ -97,6 +100,19 @@ export class MandelbrotView {
     this.plane = { ...PLANE };
     this.renderVersion = 0;
     this.renderJob = null;
+    this.backend = document.getElementById('mandelbrot-backend');
+    this.backendStatus = document.getElementById('mandelbrot-backend-status');
+    this.metrics = document.getElementById('mandelbrot-metrics');
+    this.backend.value = readStored(BACKEND_KEY) === 'gpu' ? 'gpu' : 'cpu';
+    this.gpu = new MandelbrotGpu(error => {
+      // An in-flight render handles its own rejection. Recover idle device loss as well.
+      if (this.active && !this.renderJob && this.background && this.backend.value === 'gpu'
+          && this.backendStatus.dataset.backend === 'gpu') this.queueRender(0, error.message);
+    });
+    this.backend.addEventListener('change', () => {
+      writeStored(BACKEND_KEY, this.backend.value);
+      if (this.active) this.queueRender(0);
+    });
     button.disabled = false;
     button.addEventListener('click', event => {
       event.stopPropagation();
@@ -156,8 +172,10 @@ export class MandelbrotView {
       this.queueRender(0);
     });
     this.threads = document.getElementById('mandelbrot-threads');
+    this.threadCount = Number(this.threads.value);
     this.threads.addEventListener('change', () => {
       if (!this.threads.checkValidity()) { this.threads.reportValidity(); return; }
+      this.threadCount = Number(this.threads.value);
       if (this.active) this.queueRender(0);
     });
     steps.addEventListener('input', () => {
@@ -187,7 +205,7 @@ export class MandelbrotView {
     this.canvas.style.setProperty('--canvas-ratio', String(this.canvas.width / this.canvas.height));
     this.updateViewportInfo();
     this.drawOrbitOverview();
-    if (this.background) this.drawOrbit();
+    if (this.background && this.backend.value === 'cpu' && this.backendStatus.dataset.backend === 'cpu') this.drawOrbit();
     else this.queueRender(0);
     this.renderOrbitBackground();
   }
@@ -274,7 +292,7 @@ export class MandelbrotView {
       destination.x, destination.y, pixelWidth(next), pixelHeight(next));
   }
 
-  queueRender(delay = 100) {
+  queueRender(delay = 100, gpuFailure = '') {
     this.capturePartialFrame();
     this.renderJob?.cancel();
     this.renderJob = null;
@@ -286,48 +304,99 @@ export class MandelbrotView {
     this.status.textContent = 'Пересчёт точек новой области…';
     this.resetMetrics('Ожидание пересчёта…');
     this.drawOrbitOverview();
-    this.renderTimer = setTimeout(() => { if (this.active) this.renderBackground(); }, delay);
+    this.renderTimer = setTimeout(() => { if (this.active) this.renderBackground(gpuFailure); }, delay);
   }
 
-  renderBackground() {
-    const startedAt = performance.now();
-    const version = ++this.renderVersion;
-    const { width, height } = this.canvas;
+  renderBackground(gpuFailure = '') {
+    clearTimeout(this.renderTimer);
     this.renderJob?.cancel();
-    const threads = Number(this.threads.value);
-    if (!this.threads.checkValidity()) { this.threads.reportValidity(); return; }
+    const { width, height } = this.canvas;
+    const plane = this.plane;
+    const frame = { width, height, plane, limit: iterationLimit(plane),
+      version: ++this.renderVersion, startedAt: performance.now() };
+    if (this.backend.value === 'gpu' && !gpuFailure) {
+      if (gpuCoordinatesAreDistinct(plane, width, height)) {
+        this.renderOnGpu(frame);
+        return;
+      }
+      gpuFailure = 'На этом масштабе точности f32 недостаточно, чтобы различать соседние пиксели.';
+    }
+    this.renderOnCpu(frame, gpuFailure);
+  }
+
+  setBackend(backend, reason = '') {
+    this.backendStatus.dataset.backend = this.metrics.dataset.backend = backend;
+    const name = backend === 'gpu' ? 'Видеокарта (WebGPU)' : 'Процессор (Wasm)';
+    const label = reason ? name + ' · ' + reason : name;
+    if (this.backendStatus.textContent !== label) this.backendStatus.textContent = label;
+    this.threads.disabled = backend === 'gpu';
+  }
+
+  isCurrent(frame) {
+    return this.active && frame.version === this.renderVersion;
+  }
+
+  finishFrame(frame, pixels, metrics) {
+    this.savePreview(frame.plane, new ImageData(pixels, frame.width, frame.height));
+    this.background = this.previewCanvas;
+    this.renderJob = null;
+    this.drawOrbit();
+    this.updateMetrics({ ...metrics, elapsedMs: performance.now() - frame.startedAt }, 'Готово');
+  }
+
+  async renderOnGpu(frame) {
+    const controller = new AbortController();
+    this.renderJob = { cancel: () => controller.abort() };
+    this.setBackend('gpu');
+    this.resetMetrics('Расчёт WebGPU…');
+    this.status.textContent = 'Пересчёт на видеокарте…';
+    let pixels;
+    try {
+      pixels = await this.gpu.render({ ...frame, signal: controller.signal });
+    } catch (error) {
+      if (!this.isCurrent(frame) || controller.signal.aborted) return;
+      this.renderOnCpu(frame, error.message || String(error));
+      return;
+    }
+    if (!this.isCurrent(frame) || controller.signal.aborted) return;
+    if (this.gpu.adapterInfo?.isFallbackAdapter) this.setBackend('gpu', 'Резервный адаптер WebGPU.');
+    this.finishFrame(frame, pixels, { threads: 0, completed: 0, fastest: null, slowest: null });
+  }
+
+  renderOnCpu(frame, reason) {
+    const { width, height, plane, limit } = frame;
+    this.setBackend('cpu', reason);
+    const threads = this.threads.checkValidity() ? Number(this.threads.value) : this.threadCount;
     this.resetMetrics('Отрисовка · 0%');
     this.status.textContent = `Пересчёт на нашем языке · потоков: ${threads} · 0%`;
-    this.renderJob = startMandelbrotRender({
-      width, height, threads, plane: this.plane, limit: iterationLimit(this.plane), workerPool: this.workerPool,
+    let failed = false;
+    const job = startMandelbrotRender({
+      width, height, threads, plane, limit, workerPool: this.workerPool,
       onProgress: (progress, count, metrics) => {
-        if (this.active && version === this.renderVersion) {
+        if (this.isCurrent(frame)) {
           this.status.textContent = `Пересчёт на нашем языке · потоков: ${count} · ${progress}%`;
           this.updateMetrics(metrics, `Отрисовка · ${progress}%`);
         }
       },
       onBand: (pixels, fromRow, toRow) => {
-        if (this.active && version === this.renderVersion) {
-          this.partialPlane = this.plane;
+        if (this.isCurrent(frame)) {
+          this.partialPlane = plane;
           const band = pixels.subarray(fromRow * width * 4, toRow * width * 4);
           this.canvas.getContext('2d').putImageData(new ImageData(band, width, toRow - fromRow), 0, fromRow);
         }
       },
       onComplete: (pixels, metrics) => {
-        if (!this.active || version !== this.renderVersion) return;
-        this.savePreview(this.plane, new ImageData(pixels, width, height));
-        this.background = this.previewCanvas;
-        this.renderJob = null;
-        this.drawOrbit();
-        this.updateMetrics({ ...metrics, elapsedMs: performance.now() - startedAt }, 'Готово');
+        if (this.isCurrent(frame)) this.finishFrame(frame, pixels, metrics);
       },
       onError: error => {
-        if (!this.active || version !== this.renderVersion) return;
+        if (!this.isCurrent(frame)) return;
+        failed = true;
         this.renderJob = null;
         this.status.textContent = error.message;
         document.getElementById('mandelbrot-metrics-status').textContent = 'Ошибка · изображение не завершено';
       }
     });
+    this.renderJob = failed ? null : job;
   }
 
   drawOrbit() {
@@ -341,7 +410,7 @@ export class MandelbrotView {
     ctx.drawImage(background, 0, 0);
     this.drawAxes(ctx);
     if (!this.selected) {
-      this.status.textContent = `Наш язык · потоков: ${this.threads.value} · Щелчок — орбита C · Колесо — зум · Перетаскивание — сдвиг`;
+      this.status.textContent = 'Щелчок — орбита C · Колесо — зум · Перетаскивание — сдвиг';
       return;
     }
     if (!orbit) return;
