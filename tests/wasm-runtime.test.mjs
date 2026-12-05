@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { loadRuntime, loadMandelbrotProgram, decodeBand } from '../dist/wasm-loader.mjs';
 import { memoryAt } from '../dist/debug-trace.mjs';
+import { compileMandelbrotShader } from '../dist/mandelbrot-shader.mjs';
 
 const runtime = await loadRuntime();
 const wasm = runtime.exports;
@@ -13,6 +14,24 @@ test('the actual compiled module exports the language and fractal runtimes', () 
   assert.ok(runtime.instance instanceof WebAssembly.Instance);
   for (const name of ['run', 'orbit', 'sampleEscape', 'renderBand', 'installMandelbrotProgram']) assert.equal(typeof wasm[name], 'function');
   assert.equal(wasm.version(), 'WebAssembly GC');
+});
+
+test('the GPU shader is generated from the compiler output for the installed language program', async () => {
+  const source = await loadMandelbrotProgram();
+  try {
+    wasm.installMandelbrotProgram(source);
+    const normal = JSON.parse(wasm.mandelbrotGpuFunctions());
+    const shader = compileMandelbrotShader(normal);
+    assert.ok(normal.sample.some(([opcode]) => opcode === 'JZ'));
+    assert.match(shader, /fn sample\(arg0: Wide, arg1: Wide, arg2: i32\)/);
+    assert.match(shader, /while \(\(v\d+ <= v\d+\)\)/);
+    wasm.installMandelbrotProgram(source.replace('    resultR = 10;', '    resultR = 37;'));
+    const edited = JSON.parse(wasm.mandelbrotGpuFunctions());
+    assert.deepEqual(edited.sample, normal.sample);
+    assert.match(compileMandelbrotShader(edited), /resultR = i32\(37\);/);
+  } finally {
+    wasm.installMandelbrotProgram(source);
+  }
 });
 
 test('Wasm preserves comparison direction, recursion, arrays and complex values', () => {

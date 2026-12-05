@@ -80,7 +80,7 @@ public final class RecursiveDescentParser {
     }
 
     public Program getProgram() {
-        return codegen.toProgram();
+        return codegen.toProgram(functionAddresses);
     }
 
     // ==================== Statements ====================

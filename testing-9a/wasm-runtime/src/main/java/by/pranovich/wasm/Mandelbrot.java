@@ -1,5 +1,7 @@
 package by.pranovich.wasm;
 
+import by.pranovich.testing.bytecode.FunctionCall;
+import by.pranovich.testing.bytecode.Instruction;
 import by.pranovich.testing.bytecode.Program;
 import by.pranovich.testing.compiler.Compiler;
 import by.pranovich.testing.runtime.DrawingCommand;
@@ -9,6 +11,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -45,6 +48,44 @@ public final class Mandelbrot {
                     + " (строка " + compiler.getSyntaxError().getLineNumber() + ")");
         }
         return compiler.getProgram();
+    }
+
+    public static String gpuFunctions() {
+        if (program == null) throw new IllegalStateException("Программа Мандельброта не загружена");
+        return "{\"sample\":" + functionJson("sample") + ",\"palette\":" + functionJson("palette") + "}";
+    }
+
+    private static String functionJson(String name) {
+        int entry = program.functionEntry(name);
+        if (entry < 1) throw new IllegalStateException("Мандельброт: отсутствует функция " + name);
+        List<Instruction> instructions = program.instructions();
+        int end = (Integer) instructions.get(entry - 1).operand();
+        RunService.Joiner code = new RunService.Joiner("[", "]");
+        for (int index = entry; index < end; index++) {
+            Instruction instruction = instructions.get(index);
+            Object operand = instruction.operand();
+            String value = switch (instruction.opcode()) {
+                case JMP, JZ -> Integer.toString((Integer) operand - entry);
+                default -> operandJson(operand);
+            };
+            code.add("[" + RunService.quote(instruction.opcode().name()) + "," + value + "]");
+        }
+        return code.toString();
+    }
+
+    private static String operandJson(Object value) {
+        return switch (value) {
+            case null -> "null";
+            case String text -> RunService.quote(text);
+            case Double number when Double.isFinite(number) -> number.toString();
+            case FunctionCall call -> "[" + RunService.quote(call.name()) + "," + call.argumentCount() + "]";
+            case List<?> items -> {
+                RunService.Joiner array = new RunService.Joiner("[", "]");
+                for (Object item : items) array.add(operandJson(item));
+                yield array.toString();
+            }
+            default -> throw new IllegalArgumentException("Операнд не поддерживается в шейдере Мандельброта: " + value);
+        };
     }
 
     private static VirtualMachine execute(int mode, Map<String, Object> parameters, Consumer<DrawingCommand> sink) {

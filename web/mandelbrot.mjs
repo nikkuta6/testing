@@ -2,7 +2,7 @@ import { loadMandelbrotRuntime, decodeBand } from './wasm-loader.mjs';
 import { readStored, writeStored } from './editor-draft.mjs';
 import { MandelbrotGpu } from './mandelbrot-gpu.mjs';
 import { MandelbrotWorkers, startMandelbrotRender } from './mandelbrot-pool.mjs';
-import { gpuCoordinatesAreDistinct } from './mandelbrot-precision.mjs';
+import { gpuCameraInRange } from './mandelbrot-fixed.mjs';
 
 const { exports: wasm } = await loadMandelbrotRuntime();
 const BACKEND_KEY = 'ide_mandelbrot_backend';
@@ -103,7 +103,7 @@ export class MandelbrotView {
     this.backend = document.getElementById('mandelbrot-backend');
     this.backendStatus = document.getElementById('mandelbrot-backend-status');
     this.metrics = document.getElementById('mandelbrot-metrics');
-    this.backend.value = readStored(BACKEND_KEY) === 'gpu' ? 'gpu' : 'cpu';
+    this.backend.value = readStored(BACKEND_KEY) === 'cpu' ? 'cpu' : 'gpu';
     this.gpu = new MandelbrotGpu(error => {
       // An in-flight render handles its own rejection. Recover idle device loss as well.
       if (this.active && !this.renderJob && this.background && this.backend.value === 'gpu'
@@ -315,11 +315,11 @@ export class MandelbrotView {
     const frame = { width, height, plane, limit: iterationLimit(plane),
       version: ++this.renderVersion, startedAt: performance.now() };
     if (this.backend.value === 'gpu' && !gpuFailure) {
-      if (gpuCoordinatesAreDistinct(plane, width, height)) {
+      if (gpuCameraInRange(plane)) {
         this.renderOnGpu(frame);
         return;
       }
-      gpuFailure = 'На этом масштабе точности f32 недостаточно, чтобы различать соседние пиксели.';
+      gpuFailure = 'Выбранная область вне диапазона арифметики шейдера (от −4 до 4).';
     }
     this.renderOnCpu(frame, gpuFailure);
   }

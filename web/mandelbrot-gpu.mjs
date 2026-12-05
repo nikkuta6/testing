@@ -1,68 +1,22 @@
-const WORKGROUP_SIZE = 8;
-
-// The raster mode of programs/mandelbrot.lang, evaluated in WebGPU f32 arithmetic.
-const shader = /* wgsl */ `
-struct Camera {
-  origin: vec2<f32>,
-  step: vec2<f32>,
-  size: vec2<u32>,
-  limit: u32,
-  padding: u32,
-}
-
-@group(0) @binding(0) var<uniform> camera: Camera;
-@group(0) @binding(1) var<storage, read_write> pixels: array<u32>;
-
-fn shade(point: vec2<f32>) -> u32 {
-  let cr = point.x;
-  let ci = point.y;
-  let shifted = cr - 0.25;
-  let q = shifted * shifted + ci * ci;
-  let center = cr + 1.0;
-  let interior = 0xff140c0au;
-  if (q * (q + cr - 0.25) < 0.25 * ci * ci || center * center + ci * ci < 0.0625) {
-    return interior;
-  }
-
-  var zr = 0.0;
-  var zi = 0.0;
-  for (var iteration = 1u; iteration <= camera.limit; iteration += 1u) {
-    let nextRe = zr * zr - zi * zi + cr;
-    zi = 2.0 * zr * zi + ci;
-    zr = nextRe;
-    let magnitude = zr * zr + zi * zi;
-    if (magnitude > 4.0) {
-      let smoothEscape = f32(iteration) + 1.0 - log2(log(magnitude) / 2.0);
-      let phase = smoothEscape * 0.12;
-      let angles = vec3<f32>(phase, phase + 2.0, phase + 4.0);
-      let channels = vec3<u32>(floor(vec3<f32>(128.0) + 110.0 * cos(angles) + vec3<f32>(0.5)));
-      return 0xff000000u | channels.r | (channels.g << 8u) | (channels.b << 16u);
-    }
-  }
-  return interior;
-}
-
-@compute @workgroup_size(${WORKGROUP_SIZE}, ${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  if (any(id.xy >= camera.size)) {
-    return;
-  }
-  let point = camera.origin + vec2<f32>(id.xy) * camera.step;
-  pixels[id.y * camera.size.x + id.x] = shade(point);
-}
-`;
-
-function cameraUniforms(width, height, plane, limit) {
-  const bytes = new ArrayBuffer(32);
-  new Float32Array(bytes, 0, 4).set([
-    plane.left, plane.top, (plane.right - plane.left) / width, (plane.bottom - plane.top) / height
-  ]);
-  new Uint32Array(bytes, 16, 3).set([width, height, limit]);
-  return bytes;
-}
+import { loadMandelbrotRuntime } from './wasm-loader.mjs';
+import { cameraCoordinates } from './mandelbrot-fixed.mjs';
+import { compileMandelbrotShader, WORKGROUP_SIZE } from './mandelbrot-shader.mjs';
 
 function abortIfCancelled(signal) {
   if (signal?.aborted) throw new DOMException('Расчёт WebGPU отменён', 'AbortError');
+}
+
+function withErrorScopes(device, action) {
+  const scopes = ['validation', 'out-of-memory', 'internal'];
+  for (const scope of scopes) device.pushErrorScope(scope);
+  let errors;
+  try {
+    action();
+  } finally {
+    // Pop before the first await so simultaneous frames cannot interleave error scopes.
+    errors = Promise.all(scopes.map(() => device.popErrorScope().catch(error => error)));
+  }
+  return errors;
 }
 
 export class MandelbrotGpu {
@@ -97,6 +51,8 @@ export class MandelbrotGpu {
 
     let device;
     try {
+      const { exports: runtime } = await loadMandelbrotRuntime();
+      const shader = compileMandelbrotShader(JSON.parse(runtime.mandelbrotGpuFunctions()));
       device = await adapter.requestDevice();
       const module = device.createShaderModule({ label: 'Мандельброт', code: shader });
       const diagnostics = await module.getCompilationInfo();
@@ -132,54 +88,69 @@ export class MandelbrotGpu {
     abortIfCancelled(signal);
     if (state.loss) throw state.loss;
     const { device, pipeline } = state;
-    const size = width * height * 4;
-    let parameters, raster, readback;
+    // Bound dispatch work at deep zoom and give cancellation a chance between bands.
+    const bandHeight = Math.min(height, limit > 2400 ? 8 : limit > 1000 ? 32 : height);
+    const size = width * bandHeight * 4;
+    const result = new Uint8ClampedArray(width * height * 4);
+    let parameters, raster, coordinates, readback;
     const cancelReadback = () => readback?.destroy();
     signal?.addEventListener('abort', cancelReadback, { once: true });
     try {
-      const scopes = ['validation', 'out-of-memory', 'internal'];
-      for (const scope of scopes) device.pushErrorScope(scope);
-      let errors;
-      try {
-        parameters = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      let binding;
+      const allocation = await withErrorScopes(device, () => {
+        const camera = cameraCoordinates(width, height, plane);
+        parameters = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         raster = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        coordinates = device.createBuffer({ size: camera.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
         readback = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-        device.queue.writeBuffer(parameters, 0, cameraUniforms(width, height, plane, limit));
+        device.queue.writeBuffer(coordinates, 0, camera);
 
-        const binding = device.createBindGroup({
+        binding = device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: parameters } },
-            { binding: 1, resource: { buffer: raster } }
+            { binding: 1, resource: { buffer: raster } },
+            { binding: 2, resource: { buffer: coordinates } }
           ]
         });
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginComputePass();
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, binding);
-        pass.dispatchWorkgroups(Math.ceil(width / WORKGROUP_SIZE), Math.ceil(height / WORKGROUP_SIZE));
-        pass.end();
-        encoder.copyBufferToBuffer(raster, 0, readback, 0, size);
-        device.queue.submit([encoder.finish()]);
-      } finally {
-        // Pop before the first await so simultaneous frames cannot interleave error scopes.
-        errors = scopes.map(() => device.popErrorScope().catch(error => error));
+      });
+      const allocationError = allocation.find(Boolean);
+      if (allocationError) throw allocationError;
+      const frame = new Uint32Array([width, height, limit, 0]);
+      for (let row = 0; row < height; row += bandHeight) {
+        abortIfCancelled(signal);
+        const rows = Math.min(bandHeight, height - row);
+        const byteLength = width * rows * 4;
+        const dispatch = withErrorScopes(device, () => {
+          frame[3] = row;
+          device.queue.writeBuffer(parameters, 0, frame);
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass();
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, binding);
+          pass.dispatchWorkgroups(Math.ceil(width / WORKGROUP_SIZE), Math.ceil(rows / WORKGROUP_SIZE));
+          pass.end();
+          encoder.copyBufferToBuffer(raster, 0, readback, 0, byteLength);
+          device.queue.submit([encoder.finish()]);
+        });
+        const [scopedErrors, mapping] = await Promise.all([
+          dispatch, readback.mapAsync(GPUMapMode.READ, 0, byteLength).catch(error => error)
+        ]);
+        abortIfCancelled(signal);
+        const error = scopedErrors.find(Boolean) ?? mapping;
+        if (error) throw error;
+        // Packed u32 values contain little-endian RGBA bytes.
+        result.set(new Uint8ClampedArray(readback.getMappedRange(0, byteLength)), width * row * 4);
+        readback.unmap();
       }
-      const [scopedErrors, mapping] = await Promise.all([
-        Promise.all(errors),
-        readback.mapAsync(GPUMapMode.READ).catch(error => error)
-      ]);
-      abortIfCancelled(signal);
-      const error = scopedErrors.find(Boolean) ?? mapping;
-      if (error) throw error;
-      // Copy before destroying the mapping. Packed u32 values contain little-endian RGBA bytes.
-      return new Uint8ClampedArray(readback.getMappedRange().slice(0));
+      return result;
     } catch (error) {
       abortIfCancelled(signal);
       throw state.loss ?? new Error('Ошибка расчёта WebGPU: ' + error.message, { cause: error });
     } finally {
       signal?.removeEventListener('abort', cancelReadback);
       readback?.destroy();
+      coordinates?.destroy();
       raster?.destroy();
       parameters?.destroy();
     }

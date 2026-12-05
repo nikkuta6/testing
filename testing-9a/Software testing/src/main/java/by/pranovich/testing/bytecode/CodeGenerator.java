@@ -4,6 +4,7 @@ import by.pranovich.testing.runtime.Complex;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Builds stack-machine instructions while the source is being parsed.
@@ -133,7 +134,11 @@ public final class CodeGenerator {
     }
 
     public Program toProgram() {
-        return new Program(instructions, sourcePositions);
+        return toProgram(Map.of());
+    }
+
+    public Program toProgram(Map<String, Integer> functionEntries) {
+        return new Program(instructions, sourcePositions, functionEntries);
     }
 
     private Opcode opcodeFor(String operator) {
