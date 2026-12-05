@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { dist } from './paths.mjs';
 
 const types = { '.lang': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json; charset=utf-8' };
+  '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm', '.json': 'application/json; charset=utf-8' };
 
 export async function startServer({ port = 8080, directory = dist } = {}) {
   const base = await realpath(directory).catch(() => { throw new Error('Build the app first: npm run build'); });

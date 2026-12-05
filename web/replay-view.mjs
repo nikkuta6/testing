@@ -22,8 +22,18 @@ export class BytecodeView {
     this.current = next;
     if (next) {
       next.className = className;
-      next.scrollIntoView({ block: 'nearest' });
+      this.reveal();
     }
+  }
+
+  reveal() {
+    if (!this.current || !this.element.clientHeight) return;
+    const pane = this.element.getBoundingClientRect();
+    const row = this.current.getBoundingClientRect();
+    const top = pane.top + this.element.clientTop;
+    const bottom = top + this.element.clientHeight;
+    if (row.top < top) this.element.scrollTop += row.top - top;
+    else if (row.bottom > bottom) this.element.scrollTop += row.bottom - bottom;
   }
 }
 
@@ -70,6 +80,7 @@ export class GraphicsView {
   resize(width, height) {
     this.canvas.width = width;
     this.canvas.height = height;
+    this.canvas.style.setProperty('--canvas-ratio', String(width / height));
     this.size.textContent = width + ' × ' + height;
     this.clear();
   }

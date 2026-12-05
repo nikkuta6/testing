@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EditorDraft, readStored, writeStored } from '../web/editor-draft.mjs';
-import { GraphicsView, OutputView } from '../web/replay-view.mjs';
+import { BytecodeView, GraphicsView, OutputView } from '../web/replay-view.mjs';
+
+test('revealing an instruction scrolls its pane and waits when the bytecode tab is hidden', () => {
+  const pane = { clientHeight: 0, clientTop: 1, scrollTop: 10, getBoundingClientRect: () => ({ top: 20 }) };
+  const view = new BytecodeView(pane);
+  view.current = { getBoundingClientRect: () => ({ top: 130, bottom: 144 }) };
+  view.reveal();
+  assert.equal(pane.scrollTop, 10);
+  pane.clientHeight = 100;
+  view.reveal();
+  assert.equal(pane.scrollTop, 33);
+  view.current = { getBoundingClientRect: () => ({ top: 3, bottom: 17 }) };
+  view.reveal();
+  assert.equal(pane.scrollTop, 15);
+});
 
 test('opening and editing examples preserves the original draft across reloads', t => {
   const store = new Map();
@@ -73,6 +87,7 @@ test('canvas only draws new commands going forward and restores the exact prefix
     strokeRect(...args) { log.push(['rect', this.strokeStyle, ...args]); }
   };
   const canvas = {
+    style: { setProperty(_name, value) { this.ratio = Number(value); } },
     getContext: () => ctx,
     set width(value) { this.w = value; ctx.strokeStyle = 'black'; log.length = 0; },
     get width() { return this.w; },
@@ -89,6 +104,7 @@ test('canvas only draws new commands going forward and restores the exact prefix
   const state = () => [canvas.width, canvas.height, ctx.strokeStyle, structuredClone(log)];
   for (let count = 0; count <= commands.length; count++) {
     view.show(count);
+    assert.equal(canvas.style.ratio, canvas.width / canvas.height);
     states.push(state());
   }
   assert.equal(states[3][3].at(-1)[1], 'rgb(1,2,3)');
