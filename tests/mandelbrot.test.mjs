@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeOrbit, escapeIterations, pixelToComplex, complexToPixel, clientToComplex, PLANE,
+import { computeOrbit, orbitSummary, escapeIterations, pixelToComplex, complexToPixel, clientToComplex, PLANE,
   zoomPlane, zoomLevel, iterationLimit, sampleEscape, escapeColor, renderRows, MAX_ZOOM, MandelbrotView
 } from '../dist/mandelbrot.mjs';
 
@@ -37,6 +37,22 @@ test('the interactive orbit stops at a Floyd meeting and keeps the cycle closure
   });
   assert.equal(computeOrbit(0, 1, 3, compact).cycle, undefined);
   assert.deepEqual(computeOrbit(-0.75, 0.1, 40, compact), computeOrbit(-0.75, 0.1, 40));
+});
+
+test('the cycle label identifies its length and shape, including a collinear period-three cycle', () => {
+  const label = (re, im) => orbitSummary(computeOrbit(re, im, 80, { compact: true }));
+  assert.match(label(0, 0), /Длина цикла: 1 \(точка\)/);
+  assert.match(label(-1, 0), /Длина цикла: 2 \(отрезок\)/);
+  assert.match(label(-0.12256, 0.74486), /Длина цикла: 3 \(треугольник\)/);
+  assert.match(label(-1.75488, 0), /Длина цикла: 3 \(точки на одной прямой\)/);
+});
+
+test('labels a settled but inexact orbit as an estimate and preserves escape and inconclusive statuses', () => {
+  const label = (re, im, limit) => orbitSummary(computeOrbit(re, im, limit, { compact: true }));
+  assert.match(label(-0.12, 0.76, 80), /Длина цикла: 3 \(треугольник\), приближённая оценка/);
+  assert.match(label(-1.06, 0.04, 80), /Длина цикла: 2 \(отрезок\), приближённая оценка/);
+  assert.match(label(0.25, 0, 1000), /цикл не обнаружен/);
+  assert.match(label(1, 0, 80), /Выход за \|z\| = 2 на шаге 3/);
 });
 
 test('complex orbit uses both components and respects conjugation symmetry', () => {

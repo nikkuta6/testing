@@ -77,10 +77,49 @@ export function computeOrbit(re, im, limit = 80, { compact = false } = {}) {
   return JSON.parse(compact ? wasm.orbitCompact(re, im, limit) : wasm.orbit(re, im, limit));
 }
 
-function orbitSummary(orbit) {
-  if (orbit.escaped) return `Выход за |z| = 2 на шаге ${orbit.points.length}.`;
-  if (orbit.cycle) return `Цикл периода ${orbit.cycle.period} с шага ${orbit.cycle.startStep} · обнаружен на шаге ${orbit.cycle.detectedAt}.`;
-  return `За ${orbit.points.length} шагов выхода за |z| = 2 нет.`;
+function approximatePeriod(points) {
+  // Require the last four turns to agree and the candidate cycle to be attracting.
+  const tolerance = 1e-8;
+  for (let period = 1; period * 4 <= points.length; period++) {
+    const start = points.length - period;
+    let consistent = true, multiplier = 1;
+    for (let i = start; consistent && i < points.length; i++) {
+      const point = points[i];
+      multiplier *= 2 * Math.hypot(point.re, point.im);
+      for (let turn = 1; turn < 4; turn++) {
+        const previous = points[i - turn * period];
+        if (Math.hypot(point.re - previous.re, point.im - previous.im) > tolerance) {
+          consistent = false;
+          break;
+        }
+      }
+    }
+    if (consistent && multiplier < 0.99) return period;
+  }
+  return 0;
+}
+
+function orbitShape(vertices) {
+  if (vertices.length === 1) return 'точка';
+  if (vertices.length === 2) return 'отрезок';
+  const origin = vertices[0];
+  const offsets = vertices.map(point => ({ x: point.re - origin.re, y: point.im - origin.im }));
+  const squared = p => p.x * p.x + p.y * p.y;
+  const axis = offsets.reduce((a, b) => squared(a) >= squared(b) ? a : b);
+  const collinear = offsets.every(p => Math.abs(axis.x * p.y - axis.y * p.x) <= squared(axis) * 1e-8);
+  if (collinear) return 'точки на одной прямой';
+  return vertices.length === 3 ? 'треугольник' : 'многоугольник';
+}
+
+export function orbitSummary(orbit) {
+  const { points, escaped, cycle } = orbit;
+  if (escaped) return `Выход за |z| = 2 на шаге ${points.length}.`;
+  const period = cycle?.period ?? approximatePeriod(points);
+  if (!period) return `За ${points.length} шагов цикл не обнаружен, выхода за |z| = 2 нет.`;
+  const start = cycle ? cycle.startStep - 1 : points.length - period;
+  const shape = orbitShape(points.slice(start, start + period));
+  if (!cycle) return `Длина цикла: ${period} (${shape}), приближённая оценка.`;
+  return `Длина цикла: ${period} (${shape}). Начало — шаг ${cycle.startStep}, обнаружен на шаге ${cycle.detectedAt}.`;
 }
 
 /** Escape step, or 0 when no escape was seen within the limit; this does not prove membership. */
@@ -420,7 +459,8 @@ export class MandelbrotView {
     const point = this.selected;
     const limit = Number(this.steps.value);
     if (this.orbitCache?.point !== point || this.orbitCache.limit !== limit) {
-      this.orbitCache = { point, limit, orbit: computeOrbit(point.re, point.im, limit, { compact: true }) };
+      const orbit = computeOrbit(point.re, point.im, limit, { compact: true });
+      this.orbitCache = { point, limit, orbit: { ...orbit, summary: orbitSummary(orbit) } };
     }
     return this.orbitCache.orbit;
   }
@@ -444,7 +484,7 @@ export class MandelbrotView {
     const digits = Math.min(16, 6 + Math.ceil(Math.log10(Math.max(1, zoomLevel(this.plane)))));
     const number = value => value.toFixed(digits);
     this.status.textContent = `C = ${number(re)} ${im < 0 ? '−' : '+'} ${number(Math.abs(im))}i · `
-      + orbitSummary(orbit);
+      + orbit.summary;
   }
 
   renderOrbitBackground(startRender = startMandelbrotRender) {
@@ -479,7 +519,7 @@ export class MandelbrotView {
     this.drawAxes(ctx, canvas, PLANE);
     if (orbit) {
       this.drawOrbitPath(ctx, canvas, PLANE, orbit);
-      this.orbitStatus.textContent = orbitSummary(orbit);
+      this.orbitStatus.textContent = orbit.summary;
     } else {
       this.orbitStatus.textContent = this.selected ? 'Укажите от 1 до 1000 шагов орбиты.'
         : 'Выберите точку C на основном изображении.';
