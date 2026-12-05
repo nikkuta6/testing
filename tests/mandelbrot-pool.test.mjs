@@ -20,19 +20,20 @@ test('ten regions cover every row exactly once, including uneven image heights',
   for (const threads of [0, -1, 1.5, 33, NaN]) assert.throws(() => splitRegions(480, threads), RangeError);
 });
 
-function fixture(threads = 10) {
-  const workers = [], progress = [], completed = [], errors = [];
+function fixture(threads = 10, now = () => performance.now()) {
+  const workers = [], progress = [], completed = [], errors = [], snapshots = [], results = [];
   const job = startMandelbrotRender({ width: 4, height: 23, threads, plane: PLANE, limit: 80,
+    now,
     createWorker() {
       const worker = { terminated: false, postMessage(data) { this.request = data; },
         terminate() { this.terminated = true; } };
       workers.push(worker);
       return worker;
     },
-    onProgress: percent => progress.push(percent),
-    onComplete: pixels => completed.push(pixels), onError: error => errors.push(error)
+    onProgress: (percent, count, metrics) => { progress.push(percent); snapshots.push(metrics); },
+    onComplete: (pixels, metrics) => { completed.push(pixels); results.push(metrics); }, onError: error => errors.push(error)
   });
-  return { workers, progress, completed, errors, job };
+  return { workers, progress, completed, errors, job, snapshots, results };
 }
 
 function send(worker, fromRow = worker.request.fromRow, toRow = worker.request.toRow) {
@@ -98,6 +99,56 @@ test('cancel terminates the whole pool and ignores queued messages from the prev
   assert.ok(f.workers.every(w => w.terminated));
   assert.equal(f.completed.length, 0);
   assert.equal(f.progress.length, count);
+  assert.equal(f.snapshots.length, count);
+  assert.equal(f.results.length, 0);
+});
+
+test('render metrics time each worker, compare only complete regions and finish with the full raster', () => {
+  let time = 0;
+  const f = fixture(3, () => time);
+  time = 10;
+  send(f.workers[0], 0, 1);
+  assert.equal(f.snapshots.at(-1).elapsedMs, 10);
+  assert.equal(f.snapshots.at(-1).completed, 0);
+  assert.equal(f.snapshots.at(-1).fastest, null);
+  assert.equal(f.snapshots.at(-1).slowest, null);
+  time = 25;
+  send(f.workers[1]);
+  const first = f.snapshots.at(-1);
+  assert.equal(first.completed, 1);
+  assert.equal(first.fastest.id, 2);
+  time = 40;
+  send(f.workers[2]);
+  time = 80;
+  send(f.workers[0], 1);
+  const result = f.results[0];
+  assert.equal(result.elapsedMs, 80);
+  assert.equal(result.threads, 3);
+  assert.equal(result.completed, 3);
+  assert.deepEqual(result.workers.map(w => w.durationMs), [80, 25, 40]);
+  assert.equal(result.fastest.id, 2);
+  assert.equal(result.slowest.id, 1);
+  assert.equal(first.completed, 1);
+  assert.equal(first.workers.length, 1);
+  assert.equal(f.completed.length, 1);
+  time = 100;
+  send(f.workers[0]);
+  assert.equal(f.results.length, 1);
+});
+
+test('a replacement render has its own clock, worker count and rankings', () => {
+  let time = 0;
+  const previous = fixture(3, () => time);
+  time = 10;
+  send(previous.workers[0]);
+  previous.job.cancel();
+  const next = fixture(1, () => time);
+  time = 17;
+  send(next.workers[0]);
+  assert.equal(next.results[0].elapsedMs, 7);
+  assert.equal(next.results[0].threads, 1);
+  assert.equal(next.results[0].fastest.id, 1);
+  assert.equal(next.results[0].slowest.id, 1);
 });
 
 test('one worker error or an overlapping band cancels all regions', () => {

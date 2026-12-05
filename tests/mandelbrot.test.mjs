@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeOrbit, escapeIterations, pixelToComplex, complexToPixel, PLANE,
+import { computeOrbit, escapeIterations, pixelToComplex, complexToPixel, clientToComplex, PLANE,
   zoomPlane, zoomLevel, iterationLimit, sampleEscape, escapeColor, renderRows, MAX_ZOOM, MandelbrotView
 } from '../dist/mandelbrot.mjs';
 
@@ -59,12 +59,15 @@ test('pixel mapping reverses the screen Y axis and preserves complex-plane scale
   assert.ok(Math.abs(unit.x - origin.x - (origin.y - unit.y)) < 1e-12);
 });
 
-test('click mapping remains the same when the displayed canvas is scaled', () => {
-  for (const scale of [0.25, 0.5, 1, 1.5]) {
-    const c = pixelToComplex((320 * scale) * 640 / (640 * scale),
-      (240 * scale) * 480 / (480 * scale), 640, 480);
-    assert.deepEqual(c, { re: -0.75, im: 0 });
+test('the same off-centre point remains selectable after the canvas moves and resizes', () => {
+  const plane = zoomPlane(PLANE, { re: -0.75, im: 0.1 }, 8);
+  const expected = pixelToComplex(160, 360, 640, 480, plane);
+  for (const rect of [{ left: 720, top: 98, width: 512, height: 384 },
+    { left: 16.5, top: 311.75, width: 358, height: 268.5 },
+    { left: 32, top: 80, width: 960, height: 720 }]) {
+    assert.deepEqual(clientToComplex(rect.left + rect.width / 4, rect.top + rect.height * 3 / 4, rect, plane), expected);
   }
+  assert.equal(clientToComplex(0, 0, { left: 0, top: 0, width: 0, height: 0 }, plane), null);
 });
 
 test('zoom and pan preview sample the matching pixels of the previous viewport', () => {

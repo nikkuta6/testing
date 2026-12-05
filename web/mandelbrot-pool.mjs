@@ -46,6 +46,7 @@ export class MandelbrotWorkers {
 /** One independent Wasm VM per region; transfers contain only that region's rows. */
 export function startMandelbrotRender({ width, height, threads, plane, limit,
   onProgress = () => {}, onBand = () => {}, onComplete = () => {}, onError = () => {},
+  now = () => performance.now(),
   createWorker = newWorker, workerPool }) {
   if (!Number.isInteger(width) || width < 1 || width > 4096) throw new RangeError('Некорректная ширина');
   const regions = splitRegions(height, threads);
@@ -53,6 +54,19 @@ export function startMandelbrotRender({ width, height, threads, plane, limit,
   const pixels = new Uint8ClampedArray(width * height * 4);
   workerPool?.trim(regions.length);
   const busy = new Set();
+  const startedAt = now();
+  const timings = [];
+  function metrics() {
+    const completed = timings.filter(Boolean);
+    return {
+      elapsedMs: now() - startedAt,
+      threads: regions.length,
+      completed: completed.length,
+      workers: completed.map(timing => ({ ...timing })),
+      fastest: completed.reduce((best, timing) => !best || timing.durationMs < best.durationMs ? timing : best, null),
+      slowest: completed.reduce((best, timing) => !best || timing.durationMs > best.durationMs ? timing : best, null)
+    };
+  }
   let active = true, rows = 0, remaining = regions.length;
   function cancel() {
     active = false;
@@ -65,7 +79,8 @@ export function startMandelbrotRender({ width, height, threads, plane, limit,
     onError(error instanceof Error ? error : new Error(String(error)));
   }
   try {
-    for (const region of regions) {
+    for (const [index, region] of regions.entries()) {
+      const workerStartedAt = now();
       const worker = workerPool ? workerPool.take() : createWorker();
       busy.add(worker);
       let nextRow = region.fromRow, finished = false;
@@ -83,17 +98,18 @@ export function startMandelbrotRender({ width, height, threads, plane, limit,
         nextRow = data.toRow;
         onBand(pixels, data.fromRow, data.toRow);
         if (!active) return;
-        onProgress(Math.floor(rows / height * 100), regions.length);
-        if (!active) return;
         if (nextRow === region.toRow) {
           finished = true;
+          timings[index] = { id: index + 1, ...region, durationMs: now() - workerStartedAt };
           busy.delete(worker);
           if (workerPool) workerPool.release(worker);
           else worker.terminate();
-          if (--remaining === 0) {
-            active = false;
-            onComplete(pixels);
-          }
+          remaining--;
+        }
+        onProgress(Math.floor(rows / height * 100), regions.length, metrics());
+        if (active && remaining === 0) {
+          active = false;
+          onComplete(pixels, metrics());
         }
       };
       worker.onerror = () => {

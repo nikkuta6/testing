@@ -13,6 +13,12 @@ export function pixelToComplex(x, y, width, height, plane = PLANE) {
   };
 }
 
+// CSS scales the canvas without resizing its bitmap. Use its displayed bounds for every gesture.
+export function clientToComplex(clientX, clientY, bounds, plane = PLANE) {
+  if (!bounds.width || !bounds.height) return null;
+  return pixelToComplex(clientX - bounds.left, clientY - bounds.top, bounds.width, bounds.height, plane);
+}
+
 export function complexToPixel(re, im, width, height, plane = PLANE) {
   return {
     x: (re - plane.left) / (plane.right - plane.left) * width,
@@ -74,6 +80,9 @@ export function escapeIterations(re, im, limit = 200) {
 export class MandelbrotView {
   constructor({ canvas, body, button, controls, steps, status, clearButton, onEnter, onExit }) {
     Object.assign(this, { canvas, body, button, controls, steps, status, clearButton, onEnter, onExit });
+    this.sidebar = document.getElementById('mandelbrot-sidebar');
+    this.orbitCanvas = document.getElementById('mandelbrot-orbit-canvas');
+    this.orbitStatus = document.getElementById('mandelbrot-orbit-status');
     this.active = false;
     this.selected = null;
     this.background = null;
@@ -81,6 +90,10 @@ export class MandelbrotView {
     this.previewPlane = null;
     this.partialPlane = null;
     this.workerPool = new MandelbrotWorkers();
+    this.orbitBackground = null;
+    this.orbitRenderJob = null;
+    this.orbitRenderVersion = 0;
+    this.orbitBackgroundError = '';
     this.plane = { ...PLANE };
     this.renderVersion = 0;
     this.renderJob = null;
@@ -93,43 +106,49 @@ export class MandelbrotView {
     canvas.addEventListener('click', event => {
       if (this.suppressClick) { this.suppressClick = false; return; }
       if (!this.active || event.button !== 0 || !this.background) return;
-      const box = canvas.getBoundingClientRect();
-      this.selected = pixelToComplex((event.clientX - box.left) * canvas.width / box.width,
-        (event.clientY - box.top) * canvas.height / box.height, canvas.width, canvas.height, this.plane);
+      const point = clientToComplex(event.clientX, event.clientY, canvas.getBoundingClientRect(), this.plane);
+      if (!point) return;
+      this.selected = point;
       this.drawOrbit();
     });
     canvas.addEventListener('wheel', event => {
       if (!this.active) return;
       event.preventDefault();
       const box = canvas.getBoundingClientRect();
-      const anchor = pixelToComplex(event.clientX - box.left, event.clientY - box.top, box.width, box.height, this.plane);
+      const anchor = clientToComplex(event.clientX, event.clientY, box, this.plane);
+      if (!anchor) return;
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? box.height : 1);
       this.zoom(Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.0025), anchor);
     }, { passive: false });
     canvas.addEventListener('pointerdown', event => {
-      if (!this.active || event.button !== 0) return;
+      if (!this.active || event.button !== 0 || !event.isPrimary || this.drag) return;
+      const anchor = clientToComplex(event.clientX, event.clientY, canvas.getBoundingClientRect(), this.plane);
+      if (!anchor) return;
       this.suppressClick = false;
-      this.drag = { x: event.clientX, y: event.clientY, plane: { ...this.plane } };
+      this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, anchor, plane: this.plane };
       canvas.setPointerCapture(event.pointerId);
     });
     canvas.addEventListener('pointermove', event => {
-      if (!this.active || !this.drag) return;
+      if (!this.active || this.drag?.id !== event.pointerId) return;
       const dx = event.clientX - this.drag.x, dy = event.clientY - this.drag.y;
       if (!this.suppressClick && dx * dx + dy * dy < 16) return;
+      const { anchor, plane } = this.drag;
+      const current = clientToComplex(event.clientX, event.clientY, canvas.getBoundingClientRect(), plane);
+      if (!current) return;
       this.suppressClick = true;
-      const box = canvas.getBoundingClientRect(), start = this.drag.plane;
-      const re = dx / box.width * (start.right - start.left);
-      const im = dy / box.height * (start.top - start.bottom);
-      this.plane = { left: start.left - re, right: start.right - re, bottom: start.bottom + im, top: start.top + im };
+      const re = anchor.re - current.re, im = anchor.im - current.im;
+      this.plane = { left: plane.left + re, right: plane.right + re, bottom: plane.bottom + im, top: plane.top + im };
       this.queueRender();
     });
     const finishDrag = event => {
-      if (!this.drag) return;
+      if (this.drag?.id !== event.pointerId) return;
+      if (event.type !== 'pointerup') this.suppressClick = true;
       this.drag = null;
       if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
     };
     canvas.addEventListener('pointerup', finishDrag);
     canvas.addEventListener('pointercancel', finishDrag);
+    canvas.addEventListener('lostpointercapture', finishDrag);
     document.getElementById('mandelbrot-zoom-in').addEventListener('click', () => this.zoom(2));
     document.getElementById('mandelbrot-zoom-out').addEventListener('click', () => this.zoom(0.5));
     document.getElementById('mandelbrot-reset-view').addEventListener('click', () => {
@@ -144,20 +163,11 @@ export class MandelbrotView {
     steps.addEventListener('input', () => {
       steps.setCustomValidity('');
       if (!steps.checkValidity()) return;
-      if (this.active && this.background) this.drawOrbit();
+      if (this.active) this.drawOrbit();
     });
     steps.addEventListener('change', () => {
       if (!steps.checkValidity()) steps.reportValidity();
     });
-    this.resizeObserver = new ResizeObserver(() => { if (this.active) this.fit(); });
-    this.resizeObserver.observe(body);
-  }
-
-  fit() {
-    // Preserve equal scales on both axes and map clicks through the displayed canvas rectangle.
-    const width = Math.max(1, Math.min(640, this.body.clientWidth - 16, (this.body.clientHeight - 16) * 4 / 3));
-    this.canvas.style.width = width + 'px';
-    this.canvas.style.height = width * 3 / 4 + 'px';
   }
 
   show() {
@@ -165,6 +175,7 @@ export class MandelbrotView {
     this.active = true;
     this.selected = null;
     this.controls.hidden = false;
+    this.sidebar.hidden = false;
     this.button.classList.add('active');
     this.button.setAttribute('aria-pressed', 'true');
     this.clearButton.textContent = 'Убрать траекторию';
@@ -173,10 +184,12 @@ export class MandelbrotView {
     this.canvas.setAttribute('aria-label', 'Множество Мандельброта: щёлкните, чтобы выбрать точку C');
     this.canvas.width = 640;
     this.canvas.height = 480;
+    this.canvas.style.setProperty('--canvas-ratio', String(this.canvas.width / this.canvas.height));
     this.updateViewportInfo();
-    this.fit();
+    this.drawOrbitOverview();
     if (this.background) this.drawOrbit();
     else this.queueRender(0);
+    this.renderOrbitBackground();
   }
 
   hide() {
@@ -187,21 +200,24 @@ export class MandelbrotView {
     this.renderJob?.cancel();
     this.workerPool.clear();
     this.renderJob = null;
+    this.orbitRenderVersion++;
+    this.orbitRenderJob?.cancel();
+    this.orbitRenderJob = null;
+    if (this.drag && this.canvas.hasPointerCapture(this.drag.id)) this.canvas.releasePointerCapture(this.drag.id);
     this.drag = null;
     this.controls.hidden = true;
+    this.sidebar.hidden = true;
     this.button.classList.remove('active');
     this.button.setAttribute('aria-pressed', 'false');
     this.clearButton.textContent = 'Очистить';
     this.clearButton.title = 'Очистить изображение';
     this.body.classList.remove('mandelbrot-mode');
-    this.canvas.style.removeProperty('width');
-    this.canvas.style.removeProperty('height');
     this.canvas.setAttribute('aria-label', 'Графический вывод программы');
   }
 
   resetOrbit() {
     this.selected = null;
-    if (this.background) this.drawOrbit();
+    this.drawOrbit();
   }
 
   updateViewportInfo() {
@@ -268,21 +284,26 @@ export class MandelbrotView {
     this.updateViewportInfo();
     this.drawPreview();
     this.status.textContent = 'Пересчёт точек новой области…';
+    this.resetMetrics('Ожидание пересчёта…');
+    this.drawOrbitOverview();
     this.renderTimer = setTimeout(() => { if (this.active) this.renderBackground(); }, delay);
   }
 
   renderBackground() {
+    const startedAt = performance.now();
     const version = ++this.renderVersion;
     const { width, height } = this.canvas;
     this.renderJob?.cancel();
     const threads = Number(this.threads.value);
     if (!this.threads.checkValidity()) { this.threads.reportValidity(); return; }
+    this.resetMetrics('Отрисовка · 0%');
     this.status.textContent = `Пересчёт на нашем языке · потоков: ${threads} · 0%`;
     this.renderJob = startMandelbrotRender({
       width, height, threads, plane: this.plane, limit: iterationLimit(this.plane), workerPool: this.workerPool,
-      onProgress: (progress, count) => {
+      onProgress: (progress, count, metrics) => {
         if (this.active && version === this.renderVersion) {
           this.status.textContent = `Пересчёт на нашем языке · потоков: ${count} · ${progress}%`;
+          this.updateMetrics(metrics, `Отрисовка · ${progress}%`);
         }
       },
       onBand: (pixels, fromRow, toRow) => {
@@ -292,24 +313,30 @@ export class MandelbrotView {
           this.canvas.getContext('2d').putImageData(new ImageData(band, width, toRow - fromRow), 0, fromRow);
         }
       },
-      onComplete: pixels => {
+      onComplete: (pixels, metrics) => {
         if (!this.active || version !== this.renderVersion) return;
         this.savePreview(this.plane, new ImageData(pixels, width, height));
         this.background = this.previewCanvas;
         this.renderJob = null;
         this.drawOrbit();
+        this.updateMetrics({ ...metrics, elapsedMs: performance.now() - startedAt }, 'Готово');
       },
       onError: error => {
         if (!this.active || version !== this.renderVersion) return;
         this.renderJob = null;
         this.status.textContent = error.message;
+        document.getElementById('mandelbrot-metrics-status').textContent = 'Ошибка · изображение не завершено';
       }
     });
   }
 
   drawOrbit() {
     const { canvas, background } = this;
-    if (!this.active || !background) return;
+    if (!this.active) return;
+    const orbit = this.selected && this.steps.checkValidity()
+      ? computeOrbit(this.selected.re, this.selected.im, Number(this.steps.value)) : null;
+    this.drawOrbitOverview(orbit);
+    if (!background) return;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(background, 0, 0);
     this.drawAxes(ctx);
@@ -317,10 +344,79 @@ export class MandelbrotView {
       this.status.textContent = `Наш язык · потоков: ${this.threads.value} · Щелчок — орбита C · Колесо — зум · Перетаскивание — сдвиг`;
       return;
     }
-    if (!this.steps.checkValidity()) return;
+    if (!orbit) return;
     const { re, im } = this.selected;
-    const orbit = computeOrbit(re, im, Number(this.steps.value));
-    const pixels = orbit.points.map(point => complexToPixel(point.re, point.im, canvas.width, canvas.height, this.plane));
+    this.drawOrbitPath(ctx, canvas, this.plane, orbit);
+    const digits = Math.min(16, 6 + Math.ceil(Math.log10(Math.max(1, zoomLevel(this.plane)))));
+    const number = value => value.toFixed(digits);
+    this.status.textContent = `C = ${number(re)} ${im < 0 ? '−' : '+'} ${number(Math.abs(im))}i · `
+      + (orbit.escaped ? `Выход за |z| = 2 на шаге ${orbit.points.length}.`
+        : `За ${orbit.points.length} шагов выхода за |z| = 2 нет.`);
+  }
+
+  renderOrbitBackground(startRender = startMandelbrotRender) {
+    if (this.orbitBackground || this.orbitRenderJob) return;
+    const version = ++this.orbitRenderVersion;
+    const { width, height } = this.orbitCanvas;
+    this.orbitBackgroundError = '';
+    this.orbitRenderJob = startRender({
+      width, height, threads: 1, plane: PLANE, limit: iterationLimit(PLANE),
+      onComplete: pixels => {
+        if (!this.active || version !== this.orbitRenderVersion) return;
+        this.orbitBackground = new ImageData(pixels, width, height);
+        this.orbitRenderJob = null;
+        this.drawOrbitOverview();
+      },
+      onError: error => {
+        if (!this.active || version !== this.orbitRenderVersion) return;
+        this.orbitRenderJob = null;
+        this.orbitBackgroundError = `Не удалось построить фон: ${error.message}`;
+        this.drawOrbitOverview();
+      }
+    });
+  }
+
+  drawOrbitOverview(orbit = null) {
+    const canvas = this.orbitCanvas, ctx = canvas.getContext('2d');
+    if (this.orbitBackground) ctx.putImageData(this.orbitBackground, 0, 0);
+    else {
+      ctx.fillStyle = '#0a0c14';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    this.drawAxes(ctx, canvas, PLANE);
+    if (!orbit && this.selected && this.steps.checkValidity()) {
+      orbit = computeOrbit(this.selected.re, this.selected.im, Number(this.steps.value));
+    }
+    if (orbit) {
+      this.drawOrbitPath(ctx, canvas, PLANE, orbit);
+      this.orbitStatus.textContent = orbit.escaped
+        ? `Выход за |z| = 2 на шаге ${orbit.points.length}.`
+        : `За ${orbit.points.length} шагов выхода нет.`;
+    } else {
+      this.orbitStatus.textContent = this.selected ? 'Укажите от 1 до 1000 шагов орбиты.'
+        : 'Выберите точку C на основном изображении.';
+    }
+    if (this.orbitBackgroundError) this.orbitStatus.textContent += ` ${this.orbitBackgroundError}`;
+  }
+
+  resetMetrics(message) {
+    this.updateMetrics({ elapsedMs: null, threads: Number(this.threads.value), completed: 0,
+      fastest: null, slowest: null }, message);
+  }
+
+  updateMetrics(metrics, message) {
+    const duration = ms => ms < 1000 ? `${ms.toFixed(1)} мс` : `${(ms / 1000).toFixed(3)} с`;
+    const worker = timing => timing ? `№${timing.id} · ${duration(timing.durationMs)}` : '—';
+    document.getElementById('mandelbrot-metrics-status').textContent = message;
+    document.getElementById('mandelbrot-total-time').textContent = metrics.elapsedMs === null ? '—' : duration(metrics.elapsedMs);
+    document.getElementById('mandelbrot-thread-count').textContent = metrics.threads;
+    document.getElementById('mandelbrot-completed-count').textContent = `${metrics.completed} / ${metrics.threads}`;
+    document.getElementById('mandelbrot-fastest').textContent = worker(metrics.fastest);
+    document.getElementById('mandelbrot-slowest').textContent = worker(metrics.slowest);
+  }
+
+  drawOrbitPath(ctx, canvas, plane, orbit) {
+    const pixels = orbit.points.map(point => complexToPixel(point.re, point.im, canvas.width, canvas.height, plane));
     ctx.beginPath();
     ctx.moveTo(pixels[0].x, pixels[0].y);
     pixels.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
@@ -342,16 +438,11 @@ export class MandelbrotView {
     ctx.font = 'bold 15px sans-serif';
     ctx.lineWidth = 3; ctx.strokeText('C', c.x + 9, c.y - 9);
     ctx.fillText('C', c.x + 9, c.y - 9);
-    const digits = Math.min(16, 6 + Math.ceil(Math.log10(Math.max(1, zoomLevel(this.plane)))));
-    const number = value => value.toFixed(digits);
-    this.status.textContent = `C = ${number(re)} ${im < 0 ? '−' : '+'} ${number(Math.abs(im))}i · `
-      + (orbit.escaped ? `Выход за |z| = 2 на шаге ${orbit.points.length}.`
-        : `За ${orbit.points.length} шагов выхода за |z| = 2 нет.`);
   }
 
-  drawAxes(ctx) {
-    const { width, height } = this.canvas;
-    const origin = complexToPixel(0, 0, width, height, this.plane);
+  drawAxes(ctx, canvas = this.canvas, plane = this.plane) {
+    const { width, height } = canvas;
+    const origin = complexToPixel(0, 0, width, height, plane);
     ctx.strokeStyle = '#ffffff55'; ctx.lineWidth = 1;
     ctx.beginPath();
     if (origin.y >= 0 && origin.y <= height) { ctx.moveTo(0, origin.y); ctx.lineTo(width, origin.y); }
