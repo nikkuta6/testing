@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 /** Host adapter only: formulas, iteration, palette and pixel coordinates live in mandelbrot.lang. */
 public final class Mandelbrot {
     private static final String PARAMETERS_END = "// @mandelbrot-parameters-end";
+    private static final int MAX_BATCH_PIXELS = 1024;
     private static Program program;
     private static Map<String, Object> defaults;
     private static int entryPoint;
@@ -88,27 +89,29 @@ public final class Mandelbrot {
         };
     }
 
-    private static VirtualMachine execute(int mode, Map<String, Object> parameters, Consumer<DrawingCommand> sink) {
+    private record Execution(VirtualMachine vm, long instructions) { }
+
+    private static Execution execute(int mode, Map<String, Object> parameters, Consumer<DrawingCommand> sink) {
         if (program == null) throw new IllegalStateException("Программа Мандельброта не загружена");
         Map<String, Object> globals = new HashMap<>(defaults);
         globals.putAll(parameters);
         globals.put("mode", (double) mode);
         VirtualMachine vm = new VirtualMachine(SILENT, sink);
         long started = System.currentTimeMillis();
-        int[] instructions = { 0 };
+        long[] instructions = { 0 };
         vm.run(program, pc -> {
             if ((instructions[0]++ & 4095) == 0 && System.currentTimeMillis() - started > 30_000) {
                 throw new IllegalStateException("Превышено время расчёта полосы (30 с)");
             }
         }, globals, entryPoint);
-        return vm;
+        return new Execution(vm, instructions[0]);
     }
 
     public static String sampleJson(double re, double im, int limit) {
         validatePoint(re, im);
         validateLimit(limit, 6000);
         Map<String, Object> values = execute(1, Map.of("selectedRe", re, "selectedIm", im,
-                "iterationLimit", (double) limit), null).globalVariables();
+                "iterationLimit", (double) limit), null).vm().globalVariables();
         return "{\"iterations\":" + ((Double) values.get("resultStep")).intValue()
                 + ",\"smooth\":" + values.get("resultSmooth") + "}";
     }
@@ -116,7 +119,7 @@ public final class Mandelbrot {
     public static int color(double smooth, boolean escaped) {
         validatePoint(smooth, 0);
         Map<String, Object> values = execute(3, Map.of("colorSmooth", smooth,
-                "colorEscaped", escaped ? 1.0 : 0.0), null).globalVariables();
+                "colorEscaped", escaped ? 1.0 : 0.0), null).vm().globalVariables();
         return ((Double) values.get("resultR")).intValue() << 16
                 | ((Double) values.get("resultG")).intValue() << 8
                 | ((Double) values.get("resultB")).intValue();
@@ -134,7 +137,7 @@ public final class Mandelbrot {
         validatePoint(re, im);
         validateLimit(limit, 1000);
         VirtualMachine vm = execute(2, Map.of("selectedRe", re, "selectedIm", im,
-                "orbitLimit", (double) limit), null);
+                "orbitLimit", (double) limit), null).vm();
         Map<String, Object> values = vm.globalVariables();
         Object[] real = vm.globalArrays().get("orbitRe"), imaginary = vm.globalArrays().get("orbitIm");
         int count = ((Double) values.get("orbitCount")).intValue();
@@ -162,25 +165,49 @@ public final class Mandelbrot {
                 || fromRow < 0 || toRow < fromRow || toRow > height || toRow - fromRow > 64) {
             throw new IllegalArgumentException("Некорректный размер полосы фрактала");
         }
+        return renderPixels(left, right, bottom, top, width, height, width * fromRow, width * toRow, limit).base64();
+    }
+
+    public static String renderPixelBatch(double left, double right, double bottom, double top,
+                                          int width, int height, int fromPixel, int toPixel, int limit) {
+        if (width < 1 || width > 4096 || height < 1 || height > 4096 || fromPixel < 0
+                || toPixel <= fromPixel || toPixel > width * height || toPixel - fromPixel > MAX_BATCH_PIXELS) {
+            throw new IllegalArgumentException("Некорректный диапазон пикселей фрактала");
+        }
+        Raster batch = renderPixels(left, right, bottom, top, width, height, fromPixel, toPixel, limit);
+        return "{\"pixels\":\"" + batch.base64() + "\",\"instructions\":" + batch.instructions() + "}";
+    }
+
+    private record Raster(String base64, long instructions) { }
+
+    private static Raster renderPixels(double left, double right, double bottom, double top,
+                                       int width, int height, int fromPixel, int toPixel, int limit) {
         validatePoint(left, bottom);
         validatePoint(right, top);
         if (!(right > left) || !(top > bottom)) throw new IllegalArgumentException("Некорректная область фрактала");
         validateLimit(limit, 6000);
-        byte[] pixels = new byte[width * (toRow - fromRow) * 4];
+        if (fromPixel == toPixel) return new Raster("", 0);
+        byte[] pixels = new byte[(toPixel - fromPixel) * 4];
         int[] count = { 0 };
         Map<String, Object> parameters = new HashMap<>();
         parameters.put("viewLeft", left); parameters.put("viewRight", right);
         parameters.put("viewBottom", bottom); parameters.put("viewTop", top);
         parameters.put("imageWidth", (double) width); parameters.put("imageHeight", (double) height);
-        parameters.put("fromRow", (double) fromRow); parameters.put("toRow", (double) toRow);
+        parameters.put("fromRow", (double) (fromPixel / width));
+        parameters.put("toRow", (double) ((toPixel - 1) / width + 1));
+        parameters.put("fromColumn", (double) (fromPixel % width));
+        parameters.put("toColumn", (double) ((toPixel - 1) % width + 1));
         parameters.put("iterationLimit", (double) limit);
-        execute(0, parameters, command -> {
+        Execution run = execute(0, parameters, command -> {
             if (command.name().equals("canvas")) return;
             if (!command.name().equals("pixel")) throw new IllegalStateException("Ожидалась команда pixel");
             var a = command.arguments();
             int x = a.get(0).intValue(), y = a.get(1).intValue();
-            if (x >= width || y < fromRow || y >= toRow) throw new IllegalStateException("Пиксель вне области потока");
-            int offset = ((y - fromRow) * width + x) * 4;
+            int index = y * width + x;
+            if (x >= width || index < fromPixel || index >= toPixel) {
+                throw new IllegalStateException("Пиксель вне области потока");
+            }
+            int offset = (index - fromPixel) * 4;
             if (pixels[offset + 3] != 0) throw new IllegalStateException("Повторный пиксель");
             pixels[offset] = a.get(2).byteValue();
             pixels[offset + 1] = a.get(3).byteValue();
@@ -188,8 +215,8 @@ public final class Mandelbrot {
             pixels[offset + 3] = (byte) 255;
             count[0]++;
         });
-        if (count[0] != width * (toRow - fromRow)) throw new IllegalStateException("Полоса рассчитана не полностью");
-        return Base64.getEncoder().encodeToString(pixels);
+        if (count[0] != toPixel - fromPixel) throw new IllegalStateException("Диапазон рассчитан не полностью");
+        return new Raster(Base64.getEncoder().encodeToString(pixels), run.instructions());
     }
 
     private static void validatePoint(double re, double im) {

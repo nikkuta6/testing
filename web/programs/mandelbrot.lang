@@ -3,6 +3,7 @@
 int mode = 0;
 int imageWidth = 80, imageHeight = 60;
 int fromRow = 0, toRow = imageHeight;
+int fromColumn = 0, toColumn = imageWidth;
 int iterationLimit = 240, orbitLimit = 80;
 float viewLeft = -2.5, viewRight = 1;
 float viewBottom = -1.3125, viewTop = 1.3125;
@@ -86,6 +87,7 @@ if mode == 0 {
     canvas(imageWidth, imageHeight);
     int symmetric = viewTop == -viewBottom;
     int y = fromRow;
+    int x = fromColumn;
     while y < toRow {
         float ci;
         if symmetric {
@@ -93,14 +95,16 @@ if mode == 0 {
         } else {
             ci = viewTop - y * 1.0 / imageHeight * (viewTop - viewBottom);
         }
-        int x = 0;
-        while x < imageWidth {
+        int endColumn = imageWidth;
+        if y + 1 == toRow { endColumn = toColumn; }
+        while x < endColumn {
             float cr = viewLeft + x * 1.0 / imageWidth * (viewRight - viewLeft);
             sample(cr, ci, iterationLimit);
             palette(resultSmooth, resultStep);
             pixel(x, y, resultR, resultG, resultB);
             x = x + 1;
         }
+        x = 0;
         y = y + 1;
     }
 }

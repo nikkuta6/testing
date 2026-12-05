@@ -16,6 +16,20 @@ test('the actual compiled module exports the language and fractal runtimes', () 
   assert.equal(wasm.version(), 'WebAssembly GC');
 });
 
+test('a pixel batch crosses row boundaries and reports the bytecode it executed', async () => {
+  const source = await loadMandelbrotProgram();
+  wasm.installMandelbrotProgram(source);
+  const bounds = [-2.5, 1, -1.3125, 1.3125];
+  const width = 9, height = 7, limit = 240;
+  const all = decodeBand(wasm.renderBand(...bounds, width, height, 0, height, limit));
+  const batch = JSON.parse(wasm.renderPixelBatch(...bounds, width, height, 6, 17, limit));
+  assert.deepEqual(decodeBand(batch.pixels), all.slice(6 * 4, 17 * 4));
+  const point = JSON.parse(wasm.renderPixelBatch(...bounds, width, height, 6, 7, limit));
+  assert.ok(Number.isSafeInteger(point.instructions) && point.instructions > 0);
+  assert.ok(batch.instructions > point.instructions);
+  assert.throws(() => wasm.renderPixelBatch(...bounds, width, height, 6, 6, limit), /диапазон/);
+});
+
 test('the GPU shader is generated from the compiler output for the installed language program', async () => {
   const source = await loadMandelbrotProgram();
   try {

@@ -7,6 +7,7 @@ import { mandelbrotRowCount } from './mandelbrot-symmetry.mjs';
 
 const { exports: wasm } = await loadMandelbrotRuntime();
 const BACKEND_KEY = 'ide_mandelbrot_backend';
+const integerFormat = new Intl.NumberFormat('ru-RU');
 export const PLANE = Object.freeze({ left: -2.5, right: 1, bottom: -1.3125, top: 1.3125 });
 export const MAX_ZOOM = 1e12;
 
@@ -376,16 +377,22 @@ export class MandelbrotView {
     const { width, height, plane, limit } = frame;
     this.setBackend('cpu', reason);
     const threads = this.threads.checkValidity() ? Number(this.threads.value) : this.threadCount;
-    this.resetMetrics('Отрисовка · 0%', Math.min(threads, mandelbrotRowCount(height, plane)));
+    this.resetMetrics('Отрисовка · 0%', Math.min(threads, width * mandelbrotRowCount(height, plane)));
     this.status.textContent = `Пересчёт на нашем языке · потоков: ${threads} · 0%`;
     let failed = false;
+    let progressFrame = 0, pendingProgress;
     const job = startMandelbrotRender({
       width, height, threads, plane, limit, workerPool: this.workerPool,
       onProgress: (progress, count, metrics) => {
-        if (this.isCurrent(frame)) {
-          this.status.textContent = `Пересчёт на нашем языке · потоков: ${count} · ${progress}%`;
-          this.updateMetrics(metrics, `Отрисовка · ${progress}%`);
-        }
+        pendingProgress = { progress, count, metrics };
+        if (progressFrame) return;
+        progressFrame = requestAnimationFrame(() => {
+          progressFrame = 0;
+          if (!this.isCurrent(frame) || !this.renderJob) return;
+          const latest = pendingProgress;
+          this.status.textContent = `Пересчёт на нашем языке · потоков: ${latest.count} · ${latest.progress}%`;
+          this.updateMetrics(latest.metrics, `Отрисовка · ${latest.progress}%`);
+        });
       },
       onBand: (pixels, fromRow, toRow) => {
         if (this.isCurrent(frame)) {
@@ -504,10 +511,11 @@ export class MandelbrotView {
         return item;
       }));
     }
-    const times = new Map((metrics.workers ?? []).map(timing => [timing.id, duration(timing.durationMs)]));
     for (const [index, item] of Array.from(this.workerTimes.children).entries()) {
-      const time = times.get(index + 1) ?? '—';
-      if (item.lastElementChild.textContent !== time) item.lastElementChild.textContent = time;
+      const timing = metrics.workers?.[index];
+      const measurement = timing?.durationMs == null ? '—'
+        : `${duration(timing.durationMs)} · ${integerFormat.format(timing.instructions)} инстр.`;
+      if (item.lastElementChild.textContent !== measurement) item.lastElementChild.textContent = measurement;
     }
   }
 

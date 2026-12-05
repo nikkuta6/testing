@@ -55,4 +55,10 @@ public final class WasmRuntime {
                                     int width, int height, int fromRow, int toRow, int limit) {
         return Mandelbrot.renderBand(left, right, bottom, top, width, height, fromRow, toRow, limit);
     }
+
+    @JSExport
+    public static String renderPixelBatch(double left, double right, double bottom, double top,
+                                          int width, int height, int fromPixel, int toPixel, int limit) {
+        return Mandelbrot.renderPixelBatch(left, right, bottom, top, width, height, fromPixel, toPixel, limit);
+    }
 }
