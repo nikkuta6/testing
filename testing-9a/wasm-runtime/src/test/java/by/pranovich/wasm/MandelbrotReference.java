@@ -78,7 +78,8 @@ final class MandelbrotReference {
         byte[] pixels = new byte[width * (toRow - fromRow) * 4];
         int offset = 0;
         for (int y = fromRow; y < toRow; y++) {
-            double im = top - (double) y / height * (top - bottom);
+            double im = top == -bottom ? (double) (height - 2 * y) / height * top
+                    : top - (double) y / height * (top - bottom);
             for (int x = 0; x < width; x++) {
                 double re = left + (double) x / width * (right - left);
                 sample(re, im, limit);

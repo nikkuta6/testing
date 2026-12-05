@@ -1,3 +1,5 @@
+import { imaginaryAtRow } from './mandelbrot-symmetry.mjs';
+
 // Two u32 words store signed fixed point with 53 fractional bits. On [-4, 4],
 // even the cardioid test intermediates in mandelbrot.lang fit in [-1024, 1024).
 const fractionalBits = 53;
@@ -11,11 +13,12 @@ export function fixedWords(value) {
   return [Number(encoded & 0xffffffffn), Number(encoded >> 32n)];
 }
 
-export function cameraCoordinates(width, height, { left, right, bottom, top }) {
-  const words = new Uint32Array(2 * (width + height));
+export function cameraCoordinates(width, height, plane, rows = height) {
+  const { left, right } = plane;
+  const words = new Uint32Array(2 * (width + rows));
   // Match the f64 evaluation order in mandelbrot.lang before sending both words to the GPU.
   for (let x = 0; x < width; x++) words.set(fixedWords(left + x / width * (right - left)), 2 * x);
-  for (let y = 0; y < height; y++) words.set(fixedWords(top - y / height * (top - bottom)), 2 * (width + y));
+  for (let y = 0; y < rows; y++) words.set(fixedWords(imaginaryAtRow(y, height, plane)), 2 * (width + y));
   return words;
 }
 

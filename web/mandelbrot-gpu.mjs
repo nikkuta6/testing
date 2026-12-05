@@ -1,6 +1,7 @@
 import { loadMandelbrotRuntime } from './wasm-loader.mjs';
 import { cameraCoordinates } from './mandelbrot-fixed.mjs';
 import { compileMandelbrotShader, WORKGROUP_SIZE } from './mandelbrot-shader.mjs';
+import { mandelbrotRowCount, mirrorMandelbrotBand } from './mandelbrot-symmetry.mjs';
 
 function abortIfCancelled(signal) {
   if (signal?.aborted) throw new DOMException('Расчёт WebGPU отменён', 'AbortError');
@@ -88,8 +89,9 @@ export class MandelbrotGpu {
     abortIfCancelled(signal);
     if (state.loss) throw state.loss;
     const { device, pipeline } = state;
+    const sampledRows = mandelbrotRowCount(height, plane);
     // Bound dispatch work at deep zoom and give cancellation a chance between bands.
-    const bandHeight = Math.min(height, limit > 2400 ? 8 : limit > 1000 ? 32 : height);
+    const bandHeight = Math.min(sampledRows, limit > 2400 ? 8 : limit > 1000 ? 32 : sampledRows);
     const size = width * bandHeight * 4;
     const result = new Uint8ClampedArray(width * height * 4);
     let parameters, raster, coordinates, readback;
@@ -98,7 +100,7 @@ export class MandelbrotGpu {
     try {
       let binding;
       const allocation = await withErrorScopes(device, () => {
-        const camera = cameraCoordinates(width, height, plane);
+        const camera = cameraCoordinates(width, height, plane, sampledRows);
         parameters = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
         raster = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
         coordinates = device.createBuffer({ size: camera.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -116,10 +118,10 @@ export class MandelbrotGpu {
       });
       const allocationError = allocation.find(Boolean);
       if (allocationError) throw allocationError;
-      const frame = new Uint32Array([width, height, limit, 0]);
-      for (let row = 0; row < height; row += bandHeight) {
+      const frame = new Uint32Array([width, sampledRows, limit, 0]);
+      for (let row = 0; row < sampledRows; row += bandHeight) {
         abortIfCancelled(signal);
-        const rows = Math.min(bandHeight, height - row);
+        const rows = Math.min(bandHeight, sampledRows - row);
         const byteLength = width * rows * 4;
         const dispatch = withErrorScopes(device, () => {
           frame[3] = row;
@@ -143,6 +145,7 @@ export class MandelbrotGpu {
         result.set(new Uint8ClampedArray(readback.getMappedRange(0, byteLength)), width * row * 4);
         readback.unmap();
       }
+      if (sampledRows < height) mirrorMandelbrotBand(result, width, height, 0, sampledRows);
       return result;
     } catch (error) {
       abortIfCancelled(signal);

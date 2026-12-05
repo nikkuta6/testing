@@ -166,3 +166,20 @@ test('interior shortcuts agree with direct iteration throughout the overview', (
     }
   }
 });
+
+test('the period-three shortcuts match long orbit checks across both bulbs and their boundaries', () => {
+  let bounded = 0, escaped = 0;
+  for (const sign of [-1, 1]) {
+    for (let x = 0; x <= 25; x++) {
+      for (let y = 0; y <= 25; y++) {
+        const re = -0.25 + x * 0.01;
+        const im = sign * (0.62 + y * 0.01);
+        const orbit = computeOrbit(re, im, 1000);
+        assert.equal(escapeIterations(re, im, 1000), orbit.escaped ? orbit.points.length : 0);
+        if (orbit.escaped) escaped++;
+        else bounded++;
+      }
+    }
+  }
+  assert.ok(bounded > 100 && escaped > 100);
+});

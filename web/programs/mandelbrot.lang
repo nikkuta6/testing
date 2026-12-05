@@ -16,13 +16,41 @@ float resultSmooth = 0;
 int resultR = 10, resultG = 12, resultB = 20;
 int orbitCount = 0, orbitEscaped = 0;
 
-// z0 = 0, z(n+1) = z(n)^2 + C. Проверка кардиоиды ускоряет внутренние точки.
+// z0 = 0, z(n+1) = z(n)^2 + C. Проверки внутренних областей выполняются до цикла.
 fun void sample(float cr, float ci, int limit) {
     resultStep = 0;
     resultSmooth = 0;
-    float q = (cr - 0.25) * (cr - 0.25) + ci * ci;
-    if q * (q + cr - 0.25) < 0.25 * ci * ci || (cr + 1) * (cr + 1) + ci * ci < 0.0625 {
+    float ci2 = ci * ci;
+    float shifted = cr - 0.25;
+    float q = shifted * shifted + ci2;
+    float left = cr + 1;
+    if q * (q + shifted) < 0.25 * ci2 || left * left + ci2 < 0.0625 {
         return;
+    }
+    // Корни уравнения периода 3 при |μ| <= 1/8 остаются внутри кругов радиуса
+    // 0.15 вокруг сопряжённых центров и 0.04 вокруг действительного центра (теорема Руше).
+    // Ниже прямоугольники с запасом, охватывающие эти круги.
+    if (cr > -0.28 && cr < 0.03 && ci2 > 0.35 && ci2 < 0.81)
+        || (cr > -1.80 && cr < -1.71 && ci2 < 0.002) {
+        // Для периода 3 сумма корней μ = λ/8 равна C+2, произведение P = C(C+1)^2+1.
+        // Дискриминант D = -C^2(4C+7). См. Wolf Jung, Some Explicit Formulas, теорема 2.
+        // Проверяем знак (|μ1|²-1/64)(|μ2|²-1/64) без комплексного квадратного корня.
+        float squareRe = left * left - ci2, squareIm = 2 * left * ci;
+        float productRe = cr * squareRe - ci * squareIm + 1;
+        float productIm = cr * squareIm + ci * squareRe;
+        float sumRe = cr + 2;
+        float difference = 2 * (productRe * productRe + productIm * productIm + 0.000244140625)
+                         - 0.015625 * (sumRe * sumRe + ci2);
+        if difference < -0.000000000001 {
+            return;
+        }
+        // |D|/64 <= 60/64 в круге |C| <= 2. Оставляем запас у границы компоненты.
+        if difference < 0.9375 {
+            float scaled = (cr * cr + ci2) * 0.015625, dRe = 4 * cr + 7;
+            if difference * difference < scaled * scaled * (dRe * dRe + 16 * ci2) - 0.000000000001 {
+                return;
+            }
+        }
     }
     float zr = 0, zi = 0;
     int step = 1;
@@ -55,9 +83,15 @@ fun void palette(float smooth, int escaped) {
 
 if mode == 0 {
     canvas(imageWidth, imageHeight);
+    int symmetric = viewTop == -viewBottom;
     int y = fromRow;
     while y < toRow {
-        float ci = viewTop - y * 1.0 / imageHeight * (viewTop - viewBottom);
+        float ci;
+        if symmetric {
+            ci = (imageHeight - 2 * y) * 1.0 / imageHeight * viewTop;
+        } else {
+            ci = viewTop - y * 1.0 / imageHeight * (viewTop - viewBottom);
+        }
         int x = 0;
         while x < imageWidth {
             float cr = viewLeft + x * 1.0 / imageWidth * (viewRight - viewLeft);

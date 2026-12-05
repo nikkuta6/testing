@@ -34,6 +34,22 @@ test('the GPU shader is generated from the compiler output for the installed lan
   }
 });
 
+test('the cardioid and period-two and period-three components bypass the iteration loop', async () => {
+  const source = await loadMandelbrotProgram();
+  try {
+    // Mark points that reach the usual escape-time loop.
+    wasm.installMandelbrotProgram(source.replace('    int step = 1;', '    resultStep = 1; return;\n    int step = 1;'));
+    for (const [re, im] of [[0, 0], [-1, 0], [-0.12256, 0.74486], [-0.12256, -0.74486], [-1.75488, 0]]) {
+      assert.equal(JSON.parse(wasm.sampleEscape(re, im, 200)).iterations, 0);
+    }
+    for (const im of [-0.85, 0.85]) {
+      assert.equal(JSON.parse(wasm.sampleEscape(-0.24, im, 200)).iterations, 1);
+    }
+  } finally {
+    wasm.installMandelbrotProgram(source);
+  }
+});
+
 test('Wasm preserves comparison direction, recursion, arrays and complex values', () => {
   assert.equal(run('print(5 <= 1, 5 < 1, 5 > 1, 5 >= 1);').output, '0 0 1 1\n');
   assert.equal(run('fun int f(int n) { if n <= 1 { return 1; } return n * f(n - 1); } print(f(5));').output, '120\n');

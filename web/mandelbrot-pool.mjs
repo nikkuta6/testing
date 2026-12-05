@@ -1,3 +1,5 @@
+import { mandelbrotRowCount, mirrorMandelbrotBand } from './mandelbrot-symmetry.mjs';
+
 /** Non-overlapping horizontal regions; every row belongs to exactly one worker. */
 export function splitRegions(height, threads) {
   if (!Number.isInteger(height) || height < 1 || height > 4096
@@ -49,7 +51,9 @@ export function startMandelbrotRender({ width, height, threads, plane, limit,
   now = () => performance.now(),
   createWorker = newWorker, workerPool }) {
   if (!Number.isInteger(width) || width < 1 || width > 4096) throw new RangeError('Некорректная ширина');
-  const regions = splitRegions(height, threads);
+  if (!Number.isInteger(height) || height < 1 || height > 4096) throw new RangeError('Некорректная высота');
+  const sampledRows = mandelbrotRowCount(height, plane);
+  const regions = splitRegions(sampledRows, threads);
   const renderId = workerPool ? ++renderSequence : undefined;
   const pixels = new Uint8ClampedArray(width * height * 4);
   workerPool?.trim(regions.length);
@@ -98,6 +102,15 @@ export function startMandelbrotRender({ width, height, threads, plane, limit,
         nextRow = data.toRow;
         onBand(pixels, data.fromRow, data.toRow);
         if (!active) return;
+        if (sampledRows < height) {
+          const mirrored = mirrorMandelbrotBand(pixels, width, height, data.fromRow, data.toRow);
+          if (mirrored) {
+            const [from, to] = mirrored;
+            rows += to - from;
+            onBand(pixels, from, to);
+            if (!active) return;
+          }
+        }
         if (nextRow === region.toRow) {
           finished = true;
           timings[index] = { id: index + 1, ...region, durationMs: now() - workerStartedAt };

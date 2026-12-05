@@ -4,6 +4,8 @@ import { Worker as NodeWorker } from 'node:worker_threads';
 import { MandelbrotWorkers, splitRegions, startMandelbrotRender } from '../dist/mandelbrot-pool.mjs';
 import { PLANE, renderRows, zoomPlane } from '../dist/mandelbrot.mjs';
 
+const asymmetricPlane = { ...PLANE, top: 1.5 };
+
 test('ten regions cover every row exactly once, including uneven image heights', () => {
   for (const height of [1, 7, 479, 480, 481]) {
     const regions = splitRegions(height, 10);
@@ -20,9 +22,9 @@ test('ten regions cover every row exactly once, including uneven image heights',
   for (const threads of [0, -1, 1.5, 33, NaN]) assert.throws(() => splitRegions(480, threads), RangeError);
 });
 
-function fixture(threads = 10, now = () => performance.now()) {
+function fixture(threads = 10, now = () => performance.now(), plane = asymmetricPlane, height = 23) {
   const workers = [], progress = [], completed = [], errors = [], snapshots = [], results = [];
-  const job = startMandelbrotRender({ width: 4, height: 23, threads, plane: PLANE, limit: 80,
+  const job = startMandelbrotRender({ width: 4, height, threads, plane, limit: 80,
     now,
     createWorker() {
       const worker = { terminated: false, postMessage(data) { this.request = data; },
@@ -51,7 +53,7 @@ test('only idle workers carry over to the next viewport; late replies cannot pai
     return worker;
   });
   const render = threads => startMandelbrotRender({
-    width: 4, height: 8, plane: PLANE, limit: 80, threads, workerPool: pool,
+    width: 4, height: 8, plane: asymmetricPlane, limit: 80, threads, workerPool: pool,
     onBand: (_, from, to) => bands.push([from, to]), onComplete: () => complete.push(true),
     onError: error => assert.fail(error)
   });
@@ -88,6 +90,19 @@ test('independent workers assemble out-of-order regions and progress counts actu
   assert.ok(f.progress.every((p, i) => !i || p >= f.progress[i - 1]));
   for (let y = 0; y < 23; y++) assert.equal(f.completed[0][y * 4 * 4], y);
   assert.ok(f.workers.every(w => w.terminated));
+});
+
+test('the pool calculates unique rows and fills symmetric band pairs without duplicating the axis', () => {
+  for (const height of [1, 2, 3, 22, 23, 480]) {
+    const f = fixture(4, () => 0, PLANE, height);
+    assert.equal(f.job.regions.at(-1).toRow, Math.floor(height / 2) + 1);
+    for (const worker of [...f.workers].reverse()) send(worker);
+    assert.equal(f.completed.length, 1);
+    assert.equal(f.progress.at(-1), 100);
+    for (let row = 0; row < height; row++) {
+      assert.equal(f.completed[0][row * 16], Math.min(row, height - row));
+    }
+  }
 });
 
 test('cancel terminates the whole pool and ignores queued messages from the previous view', () => {
