@@ -123,6 +123,14 @@ public final class Mandelbrot {
     }
 
     public static String orbit(double re, double im, int limit) {
+        return orbit(re, im, limit, false);
+    }
+
+    public static String orbitCompact(double re, double im, int limit) {
+        return orbit(re, im, limit, true);
+    }
+
+    private static String orbit(double re, double im, int limit, boolean compact) {
         validatePoint(re, im);
         validateLimit(limit, 1000);
         VirtualMachine vm = execute(2, Map.of("selectedRe", re, "selectedIm", im,
@@ -130,12 +138,22 @@ public final class Mandelbrot {
         Map<String, Object> values = vm.globalVariables();
         Object[] real = vm.globalArrays().get("orbitRe"), imaginary = vm.globalArrays().get("orbitIm");
         int count = ((Double) values.get("orbitCount")).intValue();
+        int period = ((Double) values.get("orbitPeriod")).intValue();
+        int start = ((Double) values.get("orbitCycleIndex")).intValue();
+        int length = count;
+        if (period > 0) length = compact ? start + period + 1 : limit;
         StringBuilder result = new StringBuilder("{\"points\":[");
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; i < length; i++) {
             if (i > 0) result.append(',');
-            result.append("{\"re\":").append(real[i]).append(",\"im\":").append(imaginary[i]).append('}');
+            int point = i < count ? i : start + (i - start) % period;
+            result.append("{\"re\":").append(real[point]).append(",\"im\":").append(imaginary[point]).append('}');
         }
-        return result.append("],\"escaped\":").append((Double) values.get("orbitEscaped") != 0).append('}').toString();
+        result.append("],\"escaped\":").append((Double) values.get("orbitEscaped") != 0);
+        if (compact && period > 0) {
+            result.append(",\"cycle\":{\"startStep\":").append(start + 1)
+                    .append(",\"period\":").append(period).append(",\"detectedAt\":").append(count).append('}');
+        }
+        return result.append('}').toString();
     }
 
     public static String renderBand(double left, double right, double bottom, double top,

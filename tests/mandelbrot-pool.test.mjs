@@ -19,7 +19,7 @@ test('ten regions cover every row exactly once, including uneven image heights',
     const sizes = regions.map(r => r.toRow - r.fromRow);
     assert.ok(Math.max(...sizes) - Math.min(...sizes) <= 1);
   }
-  for (const threads of [0, -1, 1.5, 33, NaN]) assert.throws(() => splitRegions(480, threads), RangeError);
+  for (const threads of [0, -1, 1.5, 11, 32, NaN]) assert.throws(() => splitRegions(480, threads), RangeError);
 });
 
 function fixture(threads = 10, now = () => performance.now(), plane = asymmetricPlane, height = 23) {

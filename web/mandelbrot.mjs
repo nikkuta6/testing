@@ -3,6 +3,7 @@ import { readStored, writeStored } from './editor-draft.mjs';
 import { MandelbrotGpu } from './mandelbrot-gpu.mjs';
 import { MandelbrotWorkers, startMandelbrotRender } from './mandelbrot-pool.mjs';
 import { gpuCameraInRange } from './mandelbrot-fixed.mjs';
+import { mandelbrotRowCount } from './mandelbrot-symmetry.mjs';
 
 const { exports: wasm } = await loadMandelbrotRuntime();
 const BACKEND_KEY = 'ide_mandelbrot_backend';
@@ -69,10 +70,16 @@ export function renderRows(pixels, width, height, fromRow, toRow, plane, limit) 
 }
 
 /** z0 = 0; the returned points begin at z1 = C, including the first escaping iterate. */
-export function computeOrbit(re, im, limit = 80) {
+export function computeOrbit(re, im, limit = 80, { compact = false } = {}) {
   if (!Number.isFinite(re) || !Number.isFinite(im)) throw new RangeError('C must be finite');
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Steps must be 1–1000');
-  return JSON.parse(wasm.orbit(re, im, limit));
+  return JSON.parse(compact ? wasm.orbitCompact(re, im, limit) : wasm.orbit(re, im, limit));
+}
+
+function orbitSummary(orbit) {
+  if (orbit.escaped) return `Выход за |z| = 2 на шаге ${orbit.points.length}.`;
+  if (orbit.cycle) return `Цикл периода ${orbit.cycle.period} с шага ${orbit.cycle.startStep} · обнаружен на шаге ${orbit.cycle.detectedAt}.`;
+  return `За ${orbit.points.length} шагов выхода за |z| = 2 нет.`;
 }
 
 /** Escape step, or 0 when no escape was seen within the limit; this does not prove membership. */
@@ -103,6 +110,7 @@ export class MandelbrotView {
     this.backend = document.getElementById('mandelbrot-backend');
     this.backendStatus = document.getElementById('mandelbrot-backend-status');
     this.metrics = document.getElementById('mandelbrot-metrics');
+    this.workerTimes = document.getElementById('mandelbrot-worker-times');
     this.backend.value = readStored(BACKEND_KEY) === 'cpu' ? 'cpu' : 'gpu';
     this.gpu = new MandelbrotGpu(error => {
       // An in-flight render handles its own rejection. Recover idle device loss as well.
@@ -330,6 +338,7 @@ export class MandelbrotView {
     const label = reason ? name + ' · ' + reason : name;
     if (this.backendStatus.textContent !== label) this.backendStatus.textContent = label;
     this.threads.disabled = backend === 'gpu';
+    this.workerTimes.hidden = backend === 'gpu';
   }
 
   isCurrent(frame) {
@@ -367,7 +376,7 @@ export class MandelbrotView {
     const { width, height, plane, limit } = frame;
     this.setBackend('cpu', reason);
     const threads = this.threads.checkValidity() ? Number(this.threads.value) : this.threadCount;
-    this.resetMetrics('Отрисовка · 0%');
+    this.resetMetrics('Отрисовка · 0%', Math.min(threads, mandelbrotRowCount(height, plane)));
     this.status.textContent = `Пересчёт на нашем языке · потоков: ${threads} · 0%`;
     let failed = false;
     const job = startMandelbrotRender({
@@ -399,11 +408,20 @@ export class MandelbrotView {
     this.renderJob = failed ? null : job;
   }
 
+  selectedOrbit() {
+    if (!this.selected || !this.steps.checkValidity()) return null;
+    const point = this.selected;
+    const limit = Number(this.steps.value);
+    if (this.orbitCache?.point !== point || this.orbitCache.limit !== limit) {
+      this.orbitCache = { point, limit, orbit: computeOrbit(point.re, point.im, limit, { compact: true }) };
+    }
+    return this.orbitCache.orbit;
+  }
+
   drawOrbit() {
     const { canvas, background } = this;
     if (!this.active) return;
-    const orbit = this.selected && this.steps.checkValidity()
-      ? computeOrbit(this.selected.re, this.selected.im, Number(this.steps.value)) : null;
+    const orbit = this.selectedOrbit();
     this.drawOrbitOverview(orbit);
     if (!background) return;
     const ctx = canvas.getContext('2d');
@@ -419,8 +437,7 @@ export class MandelbrotView {
     const digits = Math.min(16, 6 + Math.ceil(Math.log10(Math.max(1, zoomLevel(this.plane)))));
     const number = value => value.toFixed(digits);
     this.status.textContent = `C = ${number(re)} ${im < 0 ? '−' : '+'} ${number(Math.abs(im))}i · `
-      + (orbit.escaped ? `Выход за |z| = 2 на шаге ${orbit.points.length}.`
-        : `За ${orbit.points.length} шагов выхода за |z| = 2 нет.`);
+      + orbitSummary(orbit);
   }
 
   renderOrbitBackground(startRender = startMandelbrotRender) {
@@ -445,7 +462,7 @@ export class MandelbrotView {
     });
   }
 
-  drawOrbitOverview(orbit = null) {
+  drawOrbitOverview(orbit = this.selectedOrbit()) {
     const canvas = this.orbitCanvas, ctx = canvas.getContext('2d');
     if (this.orbitBackground) ctx.putImageData(this.orbitBackground, 0, 0);
     else {
@@ -453,14 +470,9 @@ export class MandelbrotView {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
     this.drawAxes(ctx, canvas, PLANE);
-    if (!orbit && this.selected && this.steps.checkValidity()) {
-      orbit = computeOrbit(this.selected.re, this.selected.im, Number(this.steps.value));
-    }
     if (orbit) {
       this.drawOrbitPath(ctx, canvas, PLANE, orbit);
-      this.orbitStatus.textContent = orbit.escaped
-        ? `Выход за |z| = 2 на шаге ${orbit.points.length}.`
-        : `За ${orbit.points.length} шагов выхода нет.`;
+      this.orbitStatus.textContent = orbitSummary(orbit);
     } else {
       this.orbitStatus.textContent = this.selected ? 'Укажите от 1 до 1000 шагов орбиты.'
         : 'Выберите точку C на основном изображении.';
@@ -468,8 +480,8 @@ export class MandelbrotView {
     if (this.orbitBackgroundError) this.orbitStatus.textContent += ` ${this.orbitBackgroundError}`;
   }
 
-  resetMetrics(message) {
-    this.updateMetrics({ elapsedMs: null, threads: Number(this.threads.value), completed: 0,
+  resetMetrics(message, threads = this.threads.disabled ? 0 : this.threadCount) {
+    this.updateMetrics({ elapsedMs: null, threads, completed: 0,
       fastest: null, slowest: null }, message);
   }
 
@@ -482,6 +494,21 @@ export class MandelbrotView {
     document.getElementById('mandelbrot-completed-count').textContent = `${metrics.completed} / ${metrics.threads}`;
     document.getElementById('mandelbrot-fastest').textContent = worker(metrics.fastest);
     document.getElementById('mandelbrot-slowest').textContent = worker(metrics.slowest);
+
+    if (this.workerTimes.children.length !== metrics.threads) {
+      this.workerTimes.replaceChildren(...Array.from({ length: metrics.threads }, (_, index) => {
+        const item = document.createElement('li');
+        const label = document.createElement('span');
+        label.textContent = 'Поток ' + (index + 1);
+        item.append(label, document.createElement('span'));
+        return item;
+      }));
+    }
+    const times = new Map((metrics.workers ?? []).map(timing => [timing.id, duration(timing.durationMs)]));
+    for (const [index, item] of Array.from(this.workerTimes.children).entries()) {
+      const time = times.get(index + 1) ?? '—';
+      if (item.lastElementChild.textContent !== time) item.lastElementChild.textContent = time;
+    }
   }
 
   drawOrbitPath(ctx, canvas, plane, orbit) {

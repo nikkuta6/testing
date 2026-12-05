@@ -36,6 +36,11 @@ public final class WasmRuntime {
     }
 
     @JSExport
+    public static String orbitCompact(double re, double im, int limit) {
+        return Mandelbrot.orbitCompact(re, im, limit);
+    }
+
+    @JSExport
     public static String sampleEscape(double re, double im, int limit) {
         return Mandelbrot.sampleJson(re, im, limit);
     }

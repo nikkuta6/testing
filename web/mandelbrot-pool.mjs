@@ -1,10 +1,12 @@
 import { mandelbrotRowCount, mirrorMandelbrotBand } from './mandelbrot-symmetry.mjs';
 
+const MAX_MANDELBROT_THREADS = 10;
+
 /** Non-overlapping horizontal regions; every row belongs to exactly one worker. */
 export function splitRegions(height, threads) {
   if (!Number.isInteger(height) || height < 1 || height > 4096
-      || !Number.isInteger(threads) || threads < 1 || threads > 32) {
-    throw new RangeError('Размер изображения: 1–4096, число потоков: 1–32');
+      || !Number.isInteger(threads) || threads < 1 || threads > MAX_MANDELBROT_THREADS) {
+    throw new RangeError(`Размер изображения: 1–4096, число потоков: 1–${MAX_MANDELBROT_THREADS}`);
   }
   const count = Math.min(height, threads);
   return Array.from({ length: count }, (_, index) => ({

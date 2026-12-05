@@ -11,7 +11,7 @@ test('orbit starts at C, follows z² + C and includes the first escaping point',
   assert.deepEqual(computeOrbit(3, 0), { points: [{ re: 3, im: 0 }], escaped: true });
 });
 
-test('fixed points and periodic orbits stop at the requested limit', () => {
+test('the full orbit API repeats cycles through the requested limit', () => {
   const zero = computeOrbit(0, 0, 5);
   assert.equal(zero.escaped, false);
   assert.deepEqual(zero.points, Array(5).fill({ re: 0, im: 0 }));
@@ -19,6 +19,24 @@ test('fixed points and periodic orbits stop at the requested limit', () => {
     { re: -1, im: 0 }, { re: 0, im: 0 }, { re: -1, im: 0 }, { re: 0, im: 0 }
   ]);
   assert.equal(computeOrbit(-2, 0, 1000).escaped, false); // |z| = 2 alone is not escape.
+});
+
+test('the interactive orbit stops at a Floyd meeting and keeps the cycle closure', () => {
+  const compact = { compact: true };
+  assert.deepEqual(computeOrbit(0, 0, 1000, compact), {
+    points: [{ re: 0, im: 0 }, { re: 0, im: 0 }], escaped: false,
+    cycle: { startStep: 1, period: 1, detectedAt: 2 }
+  });
+  assert.deepEqual(computeOrbit(-1, 0, 1000, compact), {
+    points: [{ re: -1, im: 0 }, { re: 0, im: 0 }, { re: -1, im: 0 }], escaped: false,
+    cycle: { startStep: 1, period: 2, detectedAt: 4 }
+  });
+  assert.deepEqual(computeOrbit(0, 1, 1000, compact), {
+    points: [{ re: 0, im: 1 }, { re: -1, im: 1 }, { re: 0, im: -1 }, { re: -1, im: 1 }], escaped: false,
+    cycle: { startStep: 2, period: 2, detectedAt: 4 }
+  });
+  assert.equal(computeOrbit(0, 1, 3, compact).cycle, undefined);
+  assert.deepEqual(computeOrbit(-0.75, 0.1, 40, compact), computeOrbit(-0.75, 0.1, 40));
 });
 
 test('complex orbit uses both components and respects conjugation symmetry', () => {

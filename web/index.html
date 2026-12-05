@@ -90,7 +90,7 @@
                 </select>
               </label>
               <p id="mandelbrot-backend-status" role="status"></p>
-              <label>Потоки<input id="mandelbrot-threads" type="number" min="1" max="32" value="10" required></label>
+              <label>Потоки<input id="mandelbrot-threads" type="number" min="1" max="10" value="10" required></label>
               <label>Шаги орбиты<input id="mandelbrot-steps" type="number" min="1" max="1000" value="80" required></label>
               <div class="zoom-tools"><button id="mandelbrot-zoom-out" aria-label="Отдалить">−</button><button id="mandelbrot-zoom-in" aria-label="Приблизить">+</button><button id="mandelbrot-reset-view">Сбросить вид</button></div>
               <p id="mandelbrot-viewport"></p><p id="mandelbrot-status" role="status"></p>
@@ -108,6 +108,7 @@
                 <div><dt>Самый быстрый</dt><dd id="mandelbrot-fastest">—</dd></div>
                 <div><dt>Самый медленный</dt><dd id="mandelbrot-slowest">—</dd></div>
               </dl>
+              <ul id="mandelbrot-worker-times" aria-label="Время каждого потока" hidden></ul>
             </section>
           </aside>
         </div>

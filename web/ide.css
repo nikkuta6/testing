@@ -107,6 +107,9 @@ h3 { font-size:13px; font-weight:600; }
 #mandelbrot-backend { min-width:0; max-width:100%; padding:3px 5px; font-size:12px; }
 #mandelbrot-sidebar #mandelbrot-backend-status { color:var(--text); }
 #mandelbrot-metrics[data-backend="gpu"] div:not(:first-child) { display:none; }
+#mandelbrot-worker-times { list-style:none; margin:0; padding:6px 0 0; border-top:1px solid var(--line); font-size:12px; }
+#mandelbrot-worker-times li { display:flex; justify-content:space-between; gap:8px; padding:3px 0; }
+#mandelbrot-worker-times span:last-child { color:var(--muted); font-variant-numeric:tabular-nums; }
 #mandelbrot-sidebar small { color:var(--muted); }
 #mandelbrot-sidebar a { color:var(--accent); }
 .zoom-tools { flex-wrap:wrap; gap:4px; margin:8px 0; }

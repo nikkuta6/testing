@@ -15,6 +15,7 @@ int resultStep = 0;
 float resultSmooth = 0;
 int resultR = 10, resultG = 12, resultB = 20;
 int orbitCount = 0, orbitEscaped = 0;
+int orbitPeriod = 0, orbitCycleIndex = 0;
 
 // z0 = 0, z(n+1) = z(n)^2 + C. Проверки внутренних областей выполняются до цикла.
 fun void sample(float cr, float ci, int limit) {
@@ -109,13 +110,34 @@ if mode == 1 {
 if mode == 2 {
     float orbitRe[orbitLimit], orbitIm[orbitLimit];
     complex z = 0, c = selectedRe + selectedIm * 1i;
-    while orbitCount < orbitLimit && orbitEscaped == 0 {
+    int tortoise = 0, parity = 0;
+    while orbitCount < orbitLimit && orbitEscaped == 0 && orbitPeriod == 0 {
         z = z * z + c;
-        orbitRe[orbitCount] = re(z);
-        orbitIm[orbitCount] = im(z);
+        float zr = re(z), zi = im(z);
+        orbitRe[orbitCount] = zr;
+        orbitIm[orbitCount] = zi;
         orbitCount = orbitCount + 1;
-        if re(z) * re(z) + im(z) * im(z) > 4 {
+        if zr * zr + zi * zi > 4 {
             orbitEscaped = 1;
+        } else {
+            // Флойд: заяц делает два шага на шаг черепахи, которая читает уже записанную орбиту.
+            parity = 1 - parity;
+            if parity == 0 {
+                if orbitRe[tortoise] == zr && orbitIm[tortoise] == zi {
+                    // Предыдущее появление точки встречи отделено ровно одним периодом.
+                    int previous = orbitCount - 2;
+                    while orbitRe[previous] <> zr || orbitIm[previous] <> zi {
+                        previous = previous - 1;
+                    }
+                    orbitPeriod = orbitCount - 1 - previous;
+                    // Находим первую пару совпадающих точек с разницей в один период.
+                    while orbitRe[orbitCycleIndex] <> orbitRe[orbitCycleIndex + orbitPeriod]
+                        || orbitIm[orbitCycleIndex] <> orbitIm[orbitCycleIndex + orbitPeriod] {
+                        orbitCycleIndex = orbitCycleIndex + 1;
+                    }
+                }
+                tortoise = tortoise + 1;
+            }
         }
     }
 }
